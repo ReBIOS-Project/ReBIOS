@@ -30,6 +30,8 @@
 #define HANDOFF_MAX_BLOCK_DEVICES 32
 // ISA IRQs pci_irqs can name.
 #define HANDOFF_MAX_PCI_IRQS 16
+// Port ranges legacy_ports can name.
+#define HANDOFF_MAX_LEGACY_PORTS 8
 #define HANDOFF_MAX_BOOT_ORDER 4096
 
 struct handoff_range {
@@ -305,6 +307,16 @@ struct handoff_config {
     // out; none: the built-in order (virt/irq.c).
     uint8_t pci_irq_count;
     uint8_t pci_irqs[HANDOFF_MAX_PCI_IRQS];
+    // A conventional PCI card with ISA-compatible ports (a Sound Blaster's
+    // 220h, OPL3's 388h) that the bridges above it are to forward: their I/O
+    // windows are opened down to 0, and the legacy_ports ranges go to it.
+    uint8_t legacy_io_specified;
+    struct handoff_pci_address legacy_io_device;
+    uint8_t legacy_port_count;
+    struct {
+        uint16_t first;
+        uint16_t last;
+    } legacy_ports[HANDOFF_MAX_LEGACY_PORTS];
 };
 
 // What the loader passes to the core.
