@@ -351,12 +351,49 @@ static bool apply_vga_filter(const struct setting *setting, struct span value) {
     return true;
 }
 
+static bool apply_pci_irqs(const struct setting *setting, struct span value) {
+    uint8_t irqs[HANDOFF_MAX_PCI_IRQS];
+    size_t count = 0;
+    uint32_t seen = 0;
+    while (value.len > 0) {
+        size_t comma = find_char(value, ',');
+        uint32_t irq;
+        struct span entry = trim(span_before(value, comma), is_blank);
+        if (!parse_integer(entry, &irq) || irq > 15
+         || (seen & ((uint32_t)1 << irq)) != 0
+         || count == HANDOFF_MAX_PCI_IRQS) {
+            return false;
+        }
+        seen |= (uint32_t)1 << irq;
+        irqs[count++] = (uint8_t)irq;
+        if (comma == value.len) {
+            break;
+        }
+        value = span_after(value, comma);
+    }
+    if (count == 0) {
+        return false;
+    }
+    memcpy(config.pci_irqs, irqs, count);
+    config.pci_irq_count = count;
+    char list[64];
+    size_t used = 0;
+    for (size_t i = 0; i < count; i++) {
+        used += (size_t)snprintf(
+            list + used, sizeof(list) - used, i ? ",%u" : "%u", irqs[i]
+        );
+    }
+    printf("  %s = %s\n", setting->name, list);
+    return true;
+}
+
 static const struct setting settings[] = {
     { .name = "serial", .apply = apply_boolean, .flag = &config.serial },
     { .name = "serial_port", .apply = apply_serial_port },
     { .name = "serial_baud", .apply = apply_serial_baud },
     { .name = "verbose", .apply = apply_boolean, .flag = &config.verbose },
     { .name = "boot_drive", .apply = apply_boot_drive },
+    { .name = "pci_irqs", .apply = apply_pci_irqs },
     { .name = "vgabios", .apply = apply_vgabios },
     { .name = "vga", .apply = apply_vga },
     { .name = "vga_emulation", .apply = apply_vga_emulation },
@@ -617,4 +654,6 @@ void config_to_handoff(struct handoff_config *out) {
     out->pci_high_windows = config.pci_high_windows;
     out->hpet = config.hpet;
     out->save_log = config.save_log;
+    out->pci_irq_count = (uint8_t)config.pci_irq_count;
+    memcpy(out->pci_irqs, config.pci_irqs, config.pci_irq_count);
 }

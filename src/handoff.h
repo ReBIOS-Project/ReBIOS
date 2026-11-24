@@ -28,6 +28,8 @@
 #define HANDOFF_DMI_MAX 64
 #define HANDOFF_MAX_PCI_ROMS 16
 #define HANDOFF_MAX_BLOCK_DEVICES 32
+// ISA IRQs pci_irqs can name.
+#define HANDOFF_MAX_PCI_IRQS 16
 #define HANDOFF_MAX_BOOT_ORDER 4096
 
 struct handoff_range {
@@ -299,6 +301,10 @@ struct handoff_config {
     uint8_t hpet;
     // One of the HANDOFF_SAVE_LOG_* values.
     uint8_t save_log;
+    // The ISA IRQs PCI interrupts may go to, in the order they are given
+    // out; none: the built-in order (virt/irq.c).
+    uint8_t pci_irq_count;
+    uint8_t pci_irqs[HANDOFF_MAX_PCI_IRQS];
 };
 
 // What the loader passes to the core.
