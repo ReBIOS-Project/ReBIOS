@@ -55,6 +55,13 @@ struct config {
     // The ISA IRQs PCI interrupts may go to, in order; none: the defaults.
     size_t pci_irq_count;
     uint8_t pci_irqs[HANDOFF_MAX_PCI_IRQS];
+    bool legacy_io_specified;
+    struct handoff_pci_address legacy_io_device;
+    size_t legacy_port_count;
+    struct {
+        uint16_t first;
+        uint16_t last;
+    } legacy_ports[HANDOFF_MAX_LEGACY_PORTS];
 };
 
 // The configuration in effect, filled in by config_load().

@@ -23,6 +23,10 @@
 
 extern struct handoff *core_handoff;
 
+// Opens the bridges above rebios.ini's legacy_io device to ISA ports, just
+// before the legacy BIOS boots.
+void pci_open_legacy_io(void);
+
 // The hypervisor, which the loader calls once the firmware's boot services are
 // gone, on the page tables it made.
 noreturn void core_main(struct handoff *handoff);

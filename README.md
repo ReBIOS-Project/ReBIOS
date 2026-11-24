@@ -242,6 +242,8 @@ printf '\x07\x00\x00\x00%s' "$(cat rebios.ini)" > /sys/firmware/efi/efivars/ReBI
 | `legacy_usb` | bool | `true` | Legacy USB support, as a BIOS has: USB keyboards and mice work as PS/2 ones, and the BIOS boots USB disks, until the OS takes the controllers over. `false` leaves USB to the OS alone |
 | `pci_high_windows` | bool | `false` | Place PCI BARs too large for the space below 4 GiB above it, as firmware setups' "Above 4G Decoding" option does. Off, those BARs stay unassigned, and the OS sees no PCI window above 4 GiB, which OSes such as Windows XP need |
 | `hpet` | bool | `false` | Give the OS the machine's HPET, as firmware setups' "HPET" option does, but for one whose timers can send their interrupts as messages, which stays hidden. Off, the OS keeps time with the other timers, which costs ReBIOS less |
+| `legacy_io` | PCI address | *(empty)* | A conventional PCI card with ISA-compatible ports, such as a PCI sound card's Sound Blaster interface (e.g. `05:02.0`, format `BB:DD.F`, hex). Just before the legacy BIOS boots, the I/O window of every bridge above it is opened down to port 0 (its ISA Enable cleared), so the card's legacy ports reach it, and the `legacy_ports` go to the guest. Ports the platform's own devices decode stay theirs |
+| `legacy_ports` | list of ports and ranges | `0x220-0x29f,0x300-0x33f,0x388-0x38b,0x201` | With `legacy_io`, the ports below `0x1000` the guest reaches the hardware at, up to 8 ranges (e.g. `0x220-0x22f,0x388-0x38b`). The default covers a sound card of the time: Sound Blaster, MPU-401, OPL3 and the game port |
 
 Hidden CPUs are left out of the MADT and the MP table, and cannot be started by
 the OS.

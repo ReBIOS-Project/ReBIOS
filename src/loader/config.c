@@ -387,6 +387,62 @@ static bool apply_pci_irqs(const struct setting *setting, struct span value) {
     return true;
 }
 
+static bool apply_legacy_io(const struct setting *setting, struct span value) {
+    struct handoff_pci_address address;
+    if (!parse_pci_address(value, &address)) {
+        return false;
+    }
+    config.legacy_io_specified = true;
+    config.legacy_io_device = address;
+    printf(
+        "  %s = %02x:%02x.%x\n",
+        setting->name, address.bus, address.devfn >> 3, address.devfn & 7
+    );
+    return true;
+}
+
+// A comma-separated list of ports and port ranges, e.g. 0x220-0x22f,0x388.
+static bool apply_legacy_ports(const struct setting *setting, struct span value) {
+    size_t count = 0;
+    while (value.len > 0) {
+        size_t comma = find_char(value, ',');
+        struct span entry = trim(span_before(value, comma), is_blank);
+        size_t dash = find_char(entry, '-');
+        uint32_t first;
+        uint32_t last;
+        if (count == HANDOFF_MAX_LEGACY_PORTS
+         || !parse_integer(trim(span_before(entry, dash), is_blank), &first)) {
+            return false;
+        }
+        last = first;
+        if (dash != entry.len
+         && !parse_integer(trim(span_after(entry, dash), is_blank), &last)) {
+            return false;
+        }
+        // Ports below 1000h only: those are what the bridges do not forward.
+        if (last < first || last > 0xfff) {
+            return false;
+        }
+        config.legacy_ports[count].first = (uint16_t)first;
+        config.legacy_ports[count].last = (uint16_t)last;
+        count++;
+        if (comma == value.len) {
+            break;
+        }
+        value = span_after(value, comma);
+    }
+    if (count == 0) {
+        return false;
+    }
+    config.legacy_port_count = count;
+    printf("  %s =", setting->name);
+    for (size_t i = 0; i < count; i++) {
+        printf(" %#x-%#x", config.legacy_ports[i].first, config.legacy_ports[i].last);
+    }
+    printf("\n");
+    return true;
+}
+
 static const struct setting settings[] = {
     { .name = "serial", .apply = apply_boolean, .flag = &config.serial },
     { .name = "serial_port", .apply = apply_serial_port },
@@ -394,6 +450,8 @@ static const struct setting settings[] = {
     { .name = "verbose", .apply = apply_boolean, .flag = &config.verbose },
     { .name = "boot_drive", .apply = apply_boot_drive },
     { .name = "pci_irqs", .apply = apply_pci_irqs },
+    { .name = "legacy_io", .apply = apply_legacy_io },
+    { .name = "legacy_ports", .apply = apply_legacy_ports },
     { .name = "vgabios", .apply = apply_vgabios },
     { .name = "vga", .apply = apply_vga },
     { .name = "vga_emulation", .apply = apply_vga_emulation },
@@ -655,5 +713,12 @@ void config_to_handoff(struct handoff_config *out) {
     out->hpet = config.hpet;
     out->save_log = config.save_log;
     out->pci_irq_count = (uint8_t)config.pci_irq_count;
+    out->legacy_io_specified = config.legacy_io_specified;
+    out->legacy_io_device = config.legacy_io_device;
+    out->legacy_port_count = (uint8_t)config.legacy_port_count;
+    for (size_t i = 0; i < config.legacy_port_count; i++) {
+        out->legacy_ports[i].first = config.legacy_ports[i].first;
+        out->legacy_ports[i].last = config.legacy_ports[i].last;
+    }
     memcpy(out->pci_irqs, config.pci_irqs, config.pci_irq_count);
 }
