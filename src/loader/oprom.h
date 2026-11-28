@@ -22,4 +22,10 @@
 // run.
 void oprom_collect(void);
 
+// Stops the UEFI drivers that manage the functions whose legacy images the
+// guest runs, so that each image finds its device as no driver left it, its
+// decoding kept. Just before ExitBootServices(), once nothing reads through
+// them.
+void oprom_exit_boot_services(void);
+
 #endif

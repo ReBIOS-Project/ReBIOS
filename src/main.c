@@ -403,6 +403,7 @@ efi_status efi_main(efi_handle image_handle, struct efi_system_table *system_tab
     printf("Map top %#llx\n", (unsigned long long)map_top);
 
     video_exit_boot_services();
+    oprom_exit_boot_services();
     char why[160];
     if (!exit_boot_services(why, sizeof(why))) {
         panic("Cannot exit boot services: %s\n", why);

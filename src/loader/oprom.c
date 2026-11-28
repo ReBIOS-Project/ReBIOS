@@ -30,11 +30,21 @@
 #include <loader/pci_rom.h>
 #include <memory.h>
 
+// What a stopped driver may turn off, and the legacy image needs.
+#define DECODE_ATTRIBUTES \
+    (EFI_PCI_IO_ATTRIBUTE_IO | EFI_PCI_IO_ATTRIBUTE_MEMORY | EFI_PCI_IO_ATTRIBUTE_BUS_MASTER)
+
 struct found_rom {
     const struct pci_io_device *dev;
     const void *image;
     size_t size;
 };
+
+static struct efi_guid pci_io_guid = EFI_PCI_IO_PROTOCOL_GUID;
+
+// The PCI I/O handle and protocol of each function whose legacy image is kept.
+static efi_handle rom_handles[HANDOFF_MAX_PCI_ROMS];
+static struct efi_pci_io_protocol *rom_ios[HANDOFF_MAX_PCI_ROMS];
 
 static void sort_by_address(struct found_rom *roms, size_t count) {
     for (size_t i = 1; i < count; i++) {
@@ -130,6 +140,8 @@ void oprom_collect(void) {
         rom->prog_if = dev->prog_if;
         rom->size = roms[i].size;
         rom->image = at;
+        rom_handles[i] = dev->handle;
+        rom_ios[i] = dev->io;
 
         printf(
             "Option ROM of " HANDOFF_PCI_ADDRESS_FMT " (%04x:%04x), %zu bytes\n",
@@ -141,4 +153,76 @@ void oprom_collect(void) {
 
     efi_bs->free_pool(roms);
     efi_bs->free_pool(devices);
+}
+
+// Whether a driver manages the function, which its Start() opens the PCI I/O
+// protocol by driver for (UEFI 2.11, 7.3, OpenProtocol()).
+static bool driven(efi_handle handle) {
+    struct efi_open_protocol_information_entry *entries;
+    size_t count;
+    efi_status status = efi_bs->open_protocol_information(handle, &pci_io_guid, &entries, &count);
+    if (status != EFI_SUCCESS) {
+        return false;
+    }
+    bool by_driver = false;
+    for (size_t i = 0; i < count; i++) {
+        by_driver = by_driver || (entries[i].attributes & EFI_OPEN_PROTOCOL_BY_DRIVER) != 0;
+    }
+    efi_bs->free_pool(entries);
+    return by_driver;
+}
+
+void oprom_exit_boot_services(void) {
+    if (loader_handoff->pci_rom_count != 0
+     && efi_bs->hdr.revision < EFI_1_10_SYSTEM_TABLE_REVISION) {
+        printf("Cannot stop the UEFI drivers of cards with legacy ROMs before EFI 1.10\n");
+        return;
+    }
+    for (size_t i = 0; i < loader_handoff->pci_rom_count; i++) {
+        struct handoff_pci_address address = loader_handoff->pci_roms[i].address;
+        struct efi_pci_io_protocol *io = rom_ios[i];
+        if (!driven(rom_handles[i])) {
+            continue;
+        }
+        uint64_t attributes;
+        efi_status status = io->attributes(io, EFI_PCI_IO_ATTRIBUTE_OPERATION_GET, 0, &attributes);
+        if (status != EFI_SUCCESS) {
+            attributes = 0;
+        }
+        attributes &= DECODE_ATTRIBUTES;
+        // EDK II returns EFI_NOT_FOUND where no Stop() reported success, as
+        // where the driver stopped at its children's Stop(), so a driver left
+        // holding the function is what tells.
+        status = efi_bs->disconnect_controller(rom_handles[i], NULL, NULL);
+        if (driven(rom_handles[i])) {
+            printf(
+                "Cannot stop the UEFI driver of " HANDOFF_PCI_ADDRESS_FMT ", status %#llx, so "
+                "its legacy ROM finds the device as that driver has it\n",
+                HANDOFF_PCI_ADDRESS_ARGS(address), (unsigned long long)status
+            );
+            continue;
+        }
+        if (status != EFI_SUCCESS) {
+            printf(
+                "PCI " HANDOFF_PCI_ADDRESS_FMT ": DisconnectController() returned %#llx, but no "
+                "driver manages it any more\n",
+                HANDOFF_PCI_ADDRESS_ARGS(address), (unsigned long long)status
+            );
+        }
+        if (attributes != 0) {
+            status = io->attributes(io, EFI_PCI_IO_ATTRIBUTE_OPERATION_ENABLE, attributes, NULL);
+            if (status != EFI_SUCCESS) {
+                printf(
+                    "Cannot restore the decoding of " HANDOFF_PCI_ADDRESS_FMT " after stopping "
+                    "its UEFI driver\n",
+                    HANDOFF_PCI_ADDRESS_ARGS(address)
+                );
+            }
+        }
+        printf(
+            "PCI " HANDOFF_PCI_ADDRESS_FMT ": its UEFI driver stopped, before its legacy ROM "
+            "runs\n",
+            HANDOFF_PCI_ADDRESS_ARGS(address)
+        );
+    }
 }
