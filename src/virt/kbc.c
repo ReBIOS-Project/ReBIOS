@@ -40,7 +40,11 @@ struct vcpu;
 // one, whose bytes and commands pass through, the chipset's controller
 // translating its keyboard's bytes as the guest's command byte asks, and
 // otherwise emulated. USB input reaches the guest through it either way, in
-// the format the guest asked for.
+// the format the guest asked for, merged with the chipset's devices' as
+// controllers that merge two devices on a port have it (Synaptics' PS/2
+// TouchPad Interfacing Guide 511-000275-01 Rev. B, 6.1): whole packets and
+// scan codes one after the other, and a button held on either mouse in the
+// packets of both.
 
 // Both data lines idle, and the keyboard not inhibited, as AT controllers had
 // it.
@@ -147,6 +151,21 @@ struct vcpu;
 // What reports leave free of the queue, for the mouse's answers to the guest.
 #define PACKET_ROOM 16
 
+// The longest that the chipset's mouse leaves between the bytes of a packet,
+// so that a longer pause is one between packets (Synaptics' PS/2 TouchPad
+// Interfacing Guide 511-000275-01 Rev. B, 3), taken for a keyboard's scan
+// codes too, and how long the devices may take to answer a command, as Linux
+// 7.3's libps2 gives them, and a reset: a mouse 4 s, as Linux has it, and a
+// keyboard, which needs at most 500 ms (IBM 84F9735, Keyboard, Basic Assurance
+// Test), a second, so that one that is not there holds USB keys up less.
+#define REAL_GAP_MS 20
+#define REAL_ANSWER_MS 500
+#define REAL_MOUSE_RESET_MS 4000
+#define REAL_KEYBOARD_RESET_MS 1000
+// What a mouse announces itself with, as when it is plugged in.
+#define MOUSE_ANNOUNCED_FIRST I8042_DEVICE_SELF_TEST_PASSED
+#define MOUSE_ANNOUNCED_LAST 0x00
+
 // The chipset's devices are polled as well, as their lines are masked while
 // they are looked at, and oftener while they have bytes yet to take.
 #define REAL_POLL_MS 100
@@ -189,9 +208,32 @@ static struct queue controller_queue;
 static struct queue loopback_queue;
 static struct queue keyboard_queue;
 static struct queue aux_queue;
+// Scan codes of USB keyboards that wait for the chipset's one to be through
+// with its own.
+static struct queue held_keys;
 
 static bool real_keyboard;
 static bool real_aux;
+
+// How far what one of the chipset's devices sends is: the bytes of a command's
+// answer that it still owes, how long the next may take, and when they expire,
+// those still to come of its packet or scan code, of which only Pause's has a
+// size, and when it last sent a byte.
+struct real_stream {
+    size_t answers;
+    uint64_t answer_ms;
+    uint64_t answers_end;
+    size_t size;
+    size_t left;
+    uint64_t last;
+    // It did not answer in time, and has sent nothing since.
+    bool silent;
+    // The last byte was the first of what may be an announcement.
+    bool announcing;
+};
+
+static struct real_stream real_keyboard_stream;
+static struct real_stream real_aux_stream;
 
 // The keyboard, emulated or watched on its way to the chipset's.
 static int kbd_expecting;
@@ -220,9 +262,18 @@ static int32_t aux_dx;
 static int32_t aux_dy;
 static int32_t aux_dz;
 static uint32_t aux_buttons;
+// The buttons that the last packet of the chipset's mouse had pressed.
+static uint8_t aux_held;
 static bool aux_buttons_changed;
 
 static struct hv_timer real_poll;
+
+static const uint8_t pause_set1[] = {
+    SCAN_PAUSE, 0x1d, 0x45, SCAN_PAUSE, 0x9d, 0xc5
+};
+static const uint8_t pause_set2[] = {
+    SCAN_PAUSE, 0x14, 0x77, SCAN_PAUSE, SCAN_BREAK, 0x14, SCAN_BREAK, 0x77
+};
 
 // Scan code set 2 to set 1, IBM's Figure 1, and through for what it reserves.
 static const uint8_t translation[UINT8_MAX + 1] = {
@@ -306,6 +357,123 @@ static void lines_update(void) {
     }
 }
 
+static bool gap_expired(const struct real_stream *s, uint64_t now) {
+    return now - s->last >= MS_TSC(REAL_GAP_MS);
+}
+
+// Gives up on answers that did not come in time.
+static void answers_expire(struct real_stream *s, uint64_t now) {
+    if (s->answers != 0 && now >= s->answers_end) {
+        s->answers = 0;
+        s->silent = true;
+    }
+}
+
+// How long the answers to a command that is about to be sent may take, with
+// those to the commands before.
+static void answers_allow(struct real_stream *s, uint64_t ms) {
+    answers_expire(s, rdtsc());
+    if (s->answers == 0 || ms > s->answer_ms) {
+        s->answer_ms = ms;
+    }
+}
+
+// Whether one of the chipset's devices has a command's answer, a packet, or a
+// scan code under way, so that USB input has to wait. A device that did not
+// answer the command before may not be there.
+static bool real_under_way(struct real_stream *s) {
+    uint64_t now = rdtsc();
+    answers_expire(s, now);
+    bool answering = s->answers != 0 && !s->silent;
+    return answering || (s->left != 0 && !gap_expired(s, now));
+}
+
+static void answer_owed(struct real_stream *s) {
+    uint64_t now = rdtsc();
+    answers_expire(s, now);
+    s->answers++;
+    s->answers_end = now + MS_TSC(s->answer_ms);
+}
+
+// Whether a byte that came at now is an answer that was owed.
+static bool answer_taken(struct real_stream *s, uint64_t now) {
+    answers_expire(s, now);
+    s->silent = false;
+    if (s->answers == 0) {
+        return false;
+    }
+    s->answers--;
+    s->answers_end = now + MS_TSC(s->answer_ms);
+    return true;
+}
+
+// The bytes of a packet of the chipset's mouse, as the ID that it answered or
+// was told gives them.
+static size_t aux_packet_size(void) {
+    return aux_id == AUX_ID_WHEEL || aux_id == AUX_ID_EXPLORER ? 4 : 3;
+}
+
+// Follows the packets of the chipset's mouse, and gives the byte as it goes to
+// the guest, with the buttons held on USB mice.
+static uint8_t aux_follow(uint8_t byte) {
+    struct real_stream *s = &real_aux_stream;
+    uint64_t now = rdtsc();
+    bool after_pause = gap_expired(s, now);
+    s->last = now;
+    if (answer_taken(s, now)) {
+        s->left = 0;
+        return byte;
+    }
+    bool first = s->left == 0 || after_pause;
+    // As Linux 7.3's psmouse_receive_byte() tells it from a packet.
+    if (!first && s->announcing && byte == MOUSE_ANNOUNCED_LAST) {
+        s->left = 0;
+        aux_held = 0;
+        return byte;
+    }
+    s->announcing = after_pause && byte == MOUSE_ANNOUNCED_FIRST;
+    if (first) {
+        s->left = aux_packet_size();
+    }
+    s->left--;
+    if (!first) {
+        return byte;
+    }
+    aux_held = byte & PACKET_BUTTONS;
+    bool pressing = aux_enabled && !s->announcing;
+    return pressing ? byte | (uint8_t)(aux_buttons & PACKET_BUTTONS) : byte;
+}
+
+// Follows the scan codes of the chipset's keyboard, whose prefixes more bytes
+// follow.
+static void keyboard_follow(uint8_t byte) {
+    struct real_stream *s = &real_keyboard_stream;
+    uint64_t now = rdtsc();
+    if (gap_expired(s, now)) {
+        s->left = 0;
+    }
+    s->last = now;
+    if (s->left == 0) {
+        s->size = 0;
+    }
+    if (answer_taken(s, now)) {
+        s->left = 0;
+    } else if (s->size != 0) {
+        s->left--;
+    } else if (byte == SCAN_PAUSE) {
+        // All of Pause's, with the prefixes in it.
+        bool set1 = (ram[0] & I8042_CCB_TRANSLATE) != 0 || kbd_set == 1;
+        s->size = set1 ? sizeof(pause_set1) : sizeof(pause_set2);
+        s->left = s->size - 1;
+    } else if (byte == SCAN_EXTENDED) {
+        s->left = 1;
+    } else if (byte == SCAN_BREAK) {
+        s->left = s->left > 1 ? s->left : 1;
+    } else if (s->left != 0) {
+        s->left--;
+    }
+}
+
 // Moves what comes next into the output buffer: the controller's answers
 // first, as nothing else moves until the guest has them.
 static void output_refill(void) {
@@ -350,18 +518,32 @@ static uint8_t hid_leds(uint8_t ps2) {
                    | ((ps2 & PS2_LED_CAPS) != 0 ? HID_LED_CAPS : 0));
 }
 
-// Answers of the emulated devices: the chipset's give their own.
+// Answers of the emulated devices: the chipset's give their own, whose bytes
+// are then no packet's or scan code's.
 static void kbd_answer(uint8_t byte) {
-    if (!real_keyboard) {
-        kbd_last = byte;
-        queue_put(&keyboard_queue, byte);
+    if (real_keyboard) {
+        answer_owed(&real_keyboard_stream);
+        return;
     }
+    kbd_last = byte;
+    queue_put(&keyboard_queue, byte);
 }
 
 static void aux_answer(uint8_t byte) {
-    if (!real_aux) {
-        aux_last = byte;
-        queue_put(&aux_queue, byte);
+    if (real_aux) {
+        answer_owed(&real_aux_stream);
+        return;
+    }
+    aux_last = byte;
+    queue_put(&aux_queue, byte);
+}
+
+// Drops USB keyboards' scan codes yet to go, and the emulated keyboard's
+// bytes.
+static void keys_clear(void) {
+    held_keys.count = 0;
+    if (!real_keyboard) {
+        keyboard_queue.count = 0;
     }
 }
 
@@ -375,6 +557,8 @@ static void kbd_defaults(void) {
 static void kbd_command(uint8_t byte) {
     int was = kbd_expecting;
     kbd_expecting = KBD_EXPECT_COMMAND;
+    uint64_t ms = byte == KBD_RESET ? REAL_KEYBOARD_RESET_MS : REAL_ANSWER_MS;
+    answers_allow(&real_keyboard_stream, ms);
     switch (was) {
         case KBD_EXPECT_LEDS: {
             if (byte < KBD_LEDS) {
@@ -438,9 +622,7 @@ static void kbd_command(uint8_t byte) {
         }
         case KBD_ENABLE: {
             kbd_enabled = true;
-            if (!real_keyboard) {
-                keyboard_queue.count = 0;
-            }
+            keys_clear();
             kbd_answer(I8042_DEVICE_ACK);
             break;
         }
@@ -448,23 +630,21 @@ static void kbd_command(uint8_t byte) {
             kbd_defaults();
             kbd_enabled = false;
             kbd_leds_set = 0;
-            if (!real_keyboard) {
-                keyboard_queue.count = 0;
-            }
+            keys_clear();
             kbd_answer(I8042_DEVICE_ACK);
             break;
         }
         case KBD_DEFAULTS: {
             kbd_defaults();
             kbd_leds_set = 0;
-            if (!real_keyboard) {
-                keyboard_queue.count = 0;
-            }
+            keys_clear();
             kbd_answer(I8042_DEVICE_ACK);
             break;
         }
         case KBD_RESEND: {
-            if (!real_keyboard) {
+            if (real_keyboard) {
+                answer_owed(&real_keyboard_stream);
+            } else {
                 queue_put(&keyboard_queue, kbd_last);
             }
             break;
@@ -473,9 +653,7 @@ static void kbd_command(uint8_t byte) {
             kbd_defaults();
             kbd_enabled = true;
             kbd_leds_set = 0;
-            if (!real_keyboard) {
-                keyboard_queue.count = 0;
-            }
+            keys_clear();
             kbd_answer(I8042_DEVICE_ACK);
             kbd_answer(I8042_DEVICE_SELF_TEST_PASSED);
             break;
@@ -505,7 +683,7 @@ static void aux_defaults(void) {
 }
 
 static uint8_t aux_packet_buttons(void) {
-    return (uint8_t)(aux_buttons & PACKET_BUTTONS);
+    return (uint8_t)((aux_buttons & PACKET_BUTTONS) | aux_held);
 }
 
 // 2:1 scaling, which only stream mode's reports get.
@@ -558,7 +736,7 @@ static void aux_packet(bool stream) {
 // What has accumulated, as far as there is room: more goes once the guest
 // reads.
 static void aux_flush(void) {
-    if (!aux_enabled || aux_remote || aux_wrap) {
+    if (!aux_enabled || aux_remote || aux_wrap || real_under_way(&real_aux_stream)) {
         return;
     }
     while ((aux_dx != 0 || aux_dy != 0 || aux_dz != 0 || aux_buttons_changed)
@@ -583,6 +761,7 @@ static void aux_rate_set(uint8_t rate) {
 }
 
 static void aux_command(uint8_t byte) {
+    answers_allow(&real_aux_stream, byte == AUX_RESET ? REAL_MOUSE_RESET_MS : REAL_ANSWER_MS);
     if (aux_wrap && byte != AUX_WRAP_OFF && byte != AUX_RESET) {
         aux_answer(byte);
         return;
@@ -682,13 +861,16 @@ static void aux_command(uint8_t byte) {
             break;
         }
         case AUX_RESEND: {
-            if (!real_aux) {
+            if (real_aux) {
+                answer_owed(&real_aux_stream);
+            } else {
                 queue_put(&aux_queue, aux_last);
             }
             break;
         }
         case AUX_RESET: {
             aux_defaults();
+            aux_held = 0;
             aux_wrap = false;
             aux_id = AUX_ID_STANDARD;
             if (!real_aux) {
@@ -840,6 +1022,8 @@ static void ccb_write(uint8_t value) {
 }
 
 static void real_send(bool aux, uint8_t byte) {
+    // The device gives up what it was sending.
+    (aux ? &real_aux_stream : &real_keyboard_stream)->left = 0;
     i8042_send(aux, byte);
     if (i8042_send_more()) {
         hv_timer_set(&real_poll, rdtsc() + MS_TSC(REAL_SEND_POLL_MS));
@@ -956,18 +1140,30 @@ static void command_access(
     spinlock_release(&lock);
 }
 
+// Where USB keyboards' scan codes go: behind those that wait for the chipset's
+// keyboard.
+static struct queue *keys_queue(void) {
+    bool wait = real_under_way(&real_keyboard_stream) || held_keys.count != 0;
+    return wait ? &held_keys : &keyboard_queue;
+}
+
+// Moves on what waited for the chipset's keyboard, which is through.
+static void keys_release(void) {
+    uint8_t byte;
+    while (!real_under_way(&real_keyboard_stream) && keyboard_queue.count < QUEUE_SIZE
+        && queue_take(&held_keys, &byte)) {
+        queue_put(&keyboard_queue, byte);
+    }
+}
+
 // A key's bytes in the scan code set the keyboard is in, make or break.
 static void key_bytes(uint16_t usage, bool pressed, uint8_t modifiers) {
     bool set1 = kbd_set == 1;
-    struct queue *q = &keyboard_queue;
+    struct queue *q = keys_queue();
     if (usage == USAGE_PAUSE) {
         if (!pressed) {
             return;
         }
-        static const uint8_t pause_set1[] = { SCAN_PAUSE, 0x1d, 0x45, SCAN_PAUSE, 0x9d, 0xc5 };
-        static const uint8_t pause_set2[] = {
-            SCAN_PAUSE, 0x14, 0x77, SCAN_PAUSE, SCAN_BREAK, 0x14, SCAN_BREAK, 0x77
-        };
         static const uint8_t break_set1[] = { SCAN_EXTENDED, 0x46, SCAN_EXTENDED, 0xc6 };
         static const uint8_t break_set2[] = {
             SCAN_EXTENDED, 0x7e, SCAN_EXTENDED, SCAN_BREAK, 0x7e
@@ -1054,6 +1250,7 @@ static void kbd_repeat_fired(void *ctx) {
     spinlock_acquire(&lock);
     if (kbd_repeating != 0 && kbd_enabled) {
         key_bytes(kbd_repeating, true, kbd_repeat_modifiers);
+        keys_release();
         output_refill();
         hv_timer_set(&kbd_repeat, rdtsc() + typematic_period());
     }
@@ -1064,6 +1261,7 @@ void kbc_key(uint16_t usage, bool pressed, uint8_t modifiers) {
     spinlock_acquire(&lock);
     if (kbd_enabled) {
         key_bytes(usage, pressed, modifiers);
+        keys_release();
         output_refill();
     }
     if (pressed && usage != USAGE_PAUSE) {
@@ -1114,11 +1312,14 @@ static void real_receive(void) {
                 aux_id = byte;
                 aux_awaiting_id = false;
             }
-            queue_put(&aux_queue, byte);
+            queue_put(&aux_queue, aux_follow(byte));
         } else {
+            keyboard_follow(byte);
             queue_put_as(&keyboard_queue, byte, true);
         }
     }
+    keys_release();
+    aux_flush();
     output_refill();
     spinlock_release(&lock);
 }
@@ -1146,6 +1347,9 @@ void kbc_suspend(void) {
 
 void kbc_resume(bool slept) {
     spinlock_acquire(&lock);
+    real_keyboard_stream = (struct real_stream){ 0 };
+    real_aux_stream = (struct real_stream){ 0 };
+    aux_held = 0;
     i8042_resume(slept);
     spinlock_release(&lock);
 }
