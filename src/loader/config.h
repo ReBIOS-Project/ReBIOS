@@ -62,6 +62,9 @@ struct config {
         uint16_t first;
         uint16_t last;
     } legacy_ports[HANDOFF_MAX_LEGACY_PORTS];
+    bool isa_dma_slave_specified;
+    uint8_t isa_dma_slave_channel;
+    uint16_t isa_dma_slave_port;
 };
 
 // The configuration in effect, filled in by config_load().

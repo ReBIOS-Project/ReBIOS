@@ -317,6 +317,13 @@ struct handoff_config {
         uint16_t first;
         uint16_t last;
     } legacy_ports[HANDOFF_MAX_LEGACY_PORTS];
+    // An 8237 channel (0-3) whose programming goes on to a PCI card's
+    // Distributed DMA slave channel at the I/O port given (its registers as
+    // Intel's DDMA has them, like the 8237's of one channel), so the card's
+    // ISA-compatible DMA, a Sound Blaster's, runs without a DDMA chipset.
+    uint8_t isa_dma_slave_specified;
+    uint8_t isa_dma_slave_channel;
+    uint16_t isa_dma_slave_port;
 };
 
 // What the loader passes to the core.
