@@ -722,8 +722,9 @@ static bool window_holding(
     return false;
 }
 
-// Whether a window of the bridge holds f's BARs that group has a bit for and
-// nothing else but the windows of the bridges between the bridge and f.
+// Whether a window of the bridge, one between f and its root bus, holds f's
+// BARs that group has a bit for and nothing else but the windows of the other
+// bridges between f and its root bus, each checked on its own.
 static bool window_only(
     const struct pci_enum_function *bridge,
     size_t which,
@@ -765,8 +766,7 @@ static bool window_only(
                 return false;
             }
         }
-        bool between = g == bridge || (above(g, f) && above(bridge, g));
-        if (g->header_type != PCI_HEADER_TYPE_BRIDGE || between) {
+        if (g->header_type != PCI_HEADER_TYPE_BRIDGE || above(g, f)) {
             continue;
         }
         for (size_t w = WINDOW_MEMORY; w <= WINDOW_PREF; w++) {
