@@ -1169,7 +1169,9 @@ static void key_bytes(uint16_t usage, bool pressed, uint8_t modifiers) {
         if (!pressed) {
             return;
         }
-        static const uint8_t break_set1[] = { SCAN_EXTENDED, 0x46, SCAN_EXTENDED, 0xc6 };
+        static const uint8_t break_set1[] = {
+            SCAN_EXTENDED, 0x46, SCAN_EXTENDED, 0xc6
+        };
         static const uint8_t break_set2[] = {
             SCAN_EXTENDED, 0x7e, SCAN_EXTENDED, SCAN_BREAK, 0x7e
         };

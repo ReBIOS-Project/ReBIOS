@@ -266,7 +266,9 @@ static const uint32_t x2apic_passed_reads[] = {
     APIC_LVT_LINT0, APIC_LVT_LINT1, APIC_LVT_ERROR, APIC_TIMER_INITIAL,
     APIC_TIMER_DIVIDE
 };
-static const uint32_t x2apic_passed_writes[] = { APIC_TPR, APIC_EOI, APIC_SELF_IPI };
+static const uint32_t x2apic_passed_writes[] = {
+    APIC_TPR, APIC_EOI, APIC_SELF_IPI
+};
 
 // SVM's AVIC runs the local APICs (APM 24593 rev. 3.45, 15.29), all of them or
 // none: it checks the permissions of the page the shared nested page tables

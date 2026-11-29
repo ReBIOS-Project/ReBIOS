@@ -975,9 +975,15 @@ void acpi_path_free(const char *path) {
     }
 }
 
-const char *const acpi_host_bridge_ids[] = { "PNP0A03", "PNP0A08", NULL };
-const char *const acpi_link_ids[] = { "PNP0C0F", NULL };
-const char *const acpi_motherboard_ids[] = { "PNP0C01", "PNP0C02", NULL };
+const char *const acpi_host_bridge_ids[] = {
+    "PNP0A03", "PNP0A08", NULL
+};
+const char *const acpi_link_ids[] = {
+    "PNP0C0F", NULL
+};
+const char *const acpi_motherboard_ids[] = {
+    "PNP0C01", "PNP0C02", NULL
+};
 // TPM 2.0's, which TCG PC Client Platform Firmware Profile 1.06 r52, 9.1 has a
 // TPM's _HID or _CID be, and the PNP IDs of TPM 1.2 TIS devices that Linux
 // 7.3's drivers/char/tpm/tpm_tis.c takes.
@@ -987,7 +993,9 @@ const char *const acpi_tpm_ids[] = {
 };
 // The IDs that Linux 7.3's drivers/firmware/google/coreboot_table.c finds
 // coreboot's table by.
-const char *const acpi_coreboot_table_ids[] = { "GOOGCB00", "BOOT0000", NULL };
+const char *const acpi_coreboot_table_ids[] = {
+    "GOOGCB00", "BOOT0000", NULL
+};
 
 void acpi_log_failure(uacpi_namespace_node *node, const char *name, uacpi_status status) {
     const char *path = acpi_path(node);

@@ -1200,7 +1200,9 @@ static const uint16_t shadow_read_write[] = {
     VMCS_GUEST_CR0, VMCS_GUEST_CR3, VMCS_GUEST_CR4, VMCS_CR0_MASK,
     VMCS_CR0_SHADOW, VMCS_CR4_SHADOW, VMCS_HOST_FS_BASE, VMCS_HOST_GS_BASE
 };
-static const uint16_t shadow_read_only[] = { VMCS_GUEST_CS_AR, VMCS_GUEST_SS_AR };
+static const uint16_t shadow_read_only[] = {
+    VMCS_GUEST_CS_AR, VMCS_GUEST_SS_AR
+};
 static const uint16_t shadow_exit_information[] = {
     VMCS_EXIT_REASON, VMCS_EXIT_QUALIFICATION, VMCS_EXIT_INTR_INFO,
     VMCS_EXIT_INTR_ERROR, VMCS_IDT_VECTORING_INFO, VMCS_IDT_VECTORING_ERROR,

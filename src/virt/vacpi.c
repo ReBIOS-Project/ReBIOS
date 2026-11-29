@@ -349,13 +349,17 @@ static const char *const left_out_names[] = {
 };
 // The guest manages the processors' power as on the machine, but for telling
 // the firmware so, which the hypervisor did (hw/acpi_cpu.c).
-static const char *const left_out_processor[] = { "_PDC", "_OSC", NULL };
+static const char *const left_out_processor[] = {
+    "_PDC", "_OSC", NULL
+};
 // The processors' C-states, CPPC, and throttling, which the guest reads from
 // the firmware each time, without what it cannot use.
 static const char *const processor_live[] = {
     "_CST", "_LPI", "_CSD", "_CPC", "_TSS", "_PTC", "_TSD", NULL
 };
-static const char *const processor_device_ids[] = { "ACPI0007", NULL };
+static const char *const processor_device_ids[] = {
+    "ACPI0007", NULL
+};
 // Methods that return the same thing every time, by the specification, and
 // become names.
 static const char *const constant_methods[] = {
@@ -1662,7 +1666,9 @@ static const uint8_t keyboard_crs[] = {
     0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01, 0x47, 0x01, 0x64, 0x00, 0x64, 0x00, 0x01,
     0x01, 0x22, 0x02, 0x00, ACPI_TAG_END, 0x00
 };
-static const uint8_t mouse_crs[] = { 0x22, 0x00, 0x10, ACPI_TAG_END, 0x00 };
+static const uint8_t mouse_crs[] = {
+    0x22, 0x00, 0x10, ACPI_TAG_END, 0x00
+};
 
 struct legacy_device {
     const char *name;

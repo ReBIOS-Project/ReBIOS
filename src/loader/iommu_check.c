@@ -71,7 +71,9 @@ static const uint16_t broadwell_igfx[] = {
 };
 // Linux 7.3 names the QM57 and QS57 chipsets it was seen with.
 #define ARRANDALE_HOST_BRIDGE 0x0044
-static const uint16_t calpella_host_bridges[] = { 0x0040, 0x0062, 0x006a };
+static const uint16_t calpella_host_bridges[] = {
+    0x0040, 0x0062, 0x006a
+};
 
 // The ICH10's HD Audio controller, whose DMA Tylersburg's VTISOCHCTRL, in its
 // System Management Registers' function, sends through the isochronous VT-d
