@@ -91,9 +91,11 @@ static const struct {
 // rebios.ini's legacy_io: a conventional PCI card behind PCI Express bridges
 // gets the ISA-compatible ports it decodes only if every bridge above it
 // forwards them, which their I/O windows, set up for the BARs, do not. Each
-// one's window is opened down to 0, keeping its limit (the platform's own
-// devices still claim their ports first), and the guest is given the ports
-// legacy_ports names, which the hypervisor otherwise keeps from it.
+// one's window is opened down to 0, keeping its limit, and the guest is given
+// the ports legacy_ports names, which the hypervisor otherwise keeps from it.
+// The window also takes the platform's own ports in that range from the
+// chipset (an Intel Z370's RTC reads FFh behind a root port's), which
+// rtc_init() answers with the emulated RTC.
 void pci_open_legacy_io(void) {
     const struct handoff_config *c = &core_handoff->config;
     if (!c->legacy_io_specified) {

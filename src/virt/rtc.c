@@ -953,7 +953,11 @@ void rtc_wake(void) {
 }
 
 void rtc_init(void) {
-    real = real_works();
+    // legacy_io opens a root port's I/O window down to 0, and that window takes
+    // the RTC's ports 70h-77h from the chipset: they read back FFh while the
+    // guest runs. Its RTC is then the emulated one.
+    bool legacy_io = core_handoff->config.legacy_io_specified;
+    real = !legacy_io && real_works();
     struct acpi_fadt *fadt;
     if (real && uacpi_table_fadt(&fadt) == UACPI_STATUS_OK) {
         century = fadt->century;
@@ -978,7 +982,9 @@ void rtc_init(void) {
         printf("The guest's CMOS RAM starts as a BIOS sets it up, as no earlier start kept it\n");
     }
     const char *how = "keeps the machine's time";
-    if (!real && listed) {
+    if (legacy_io) {
+        how = "is emulated, as legacy_io takes the machine's ports";
+    } else if (!real && listed) {
         how = "is emulated, as the machine's does not work";
     } else if (!real) {
         how = "is emulated, as the firmware's ACPI lists none";
