@@ -28,7 +28,9 @@
 #include <virt/hv_timer.h>
 #include <virt/io.h>
 #include <virt/irq.h>
+#include <virt/kbc_aux.h>
 #include <virt/kbc_keys.h>
+#include <virt/kbc_touchpad.h>
 #include <virt/vcpu.h>
 
 struct vcpu;
@@ -102,23 +104,6 @@ struct vcpu;
 #define HID_MOD_CTRL 0x11
 #define HID_MOD_SHIFT 0x22
 #define HID_MOD_ALT 0x44
-
-#define AUX_SCALING_1_1 0xe6
-#define AUX_SCALING_2_1 0xe7
-#define AUX_RESOLUTION 0xe8
-#define AUX_STATUS 0xe9
-#define AUX_STREAM 0xea
-#define AUX_READ_DATA 0xeb
-#define AUX_WRAP_OFF 0xec
-#define AUX_WRAP_ON 0xee
-#define AUX_REMOTE 0xf0
-#define AUX_IDENTIFY 0xf2
-#define AUX_SAMPLE_RATE 0xf3
-#define AUX_ENABLE 0xf4
-#define AUX_DISABLE 0xf5
-#define AUX_DEFAULTS 0xf6
-#define AUX_RESEND 0xfe
-#define AUX_RESET 0xff
 
 #define AUX_EXPECT_COMMAND 0
 #define AUX_EXPECT_RESOLUTION 1
@@ -217,8 +202,8 @@ static bool real_aux;
 
 // How far what one of the chipset's devices sends is: the bytes of a command's
 // answer that it still owes, how long the next may take, and when they expire,
-// those still to come of its packet or scan code, of which only Pause's has a
-// size, and when it last sent a byte.
+// those still to come of its packet, of the size given, or of its scan code,
+// of which only Pause's has a size, and when it last sent a byte.
 struct real_stream {
     size_t answers;
     uint64_t answer_ms;
@@ -262,8 +247,6 @@ static int32_t aux_dx;
 static int32_t aux_dy;
 static int32_t aux_dz;
 static uint32_t aux_buttons;
-// The buttons that the last packet of the chipset's mouse had pressed.
-static uint8_t aux_held;
 static bool aux_buttons_changed;
 
 static struct hv_timer real_poll;
@@ -422,26 +405,25 @@ static uint8_t aux_follow(uint8_t byte) {
     s->last = now;
     if (answer_taken(s, now)) {
         s->left = 0;
+        kbc_touchpad_answer(byte);
         return byte;
     }
     bool first = s->left == 0 || after_pause;
     // As Linux 7.3's psmouse_receive_byte() tells it from a packet.
     if (!first && s->announcing && byte == MOUSE_ANNOUNCED_LAST) {
         s->left = 0;
-        aux_held = 0;
+        kbc_touchpad_announced();
         return byte;
     }
     s->announcing = after_pause && byte == MOUSE_ANNOUNCED_FIRST;
     if (first) {
-        s->left = aux_packet_size();
+        s->size = kbc_touchpad_packet(byte, after_pause, aux_packet_size());
+        s->left = s->size;
     }
+    size_t index = s->size - s->left;
     s->left--;
-    if (!first) {
-        return byte;
-    }
-    aux_held = byte & PACKET_BUTTONS;
-    bool pressing = aux_enabled && !s->announcing;
-    return pressing ? byte | (uint8_t)(aux_buttons & PACKET_BUTTONS) : byte;
+    bool pressing = aux_enabled && !s->announcing && kbc_touchpad_shares();
+    return kbc_touchpad_merge(byte, index, pressing ? aux_buttons & PACKET_BUTTONS : 0);
 }
 
 // Follows the scan codes of the chipset's keyboard, whose prefixes more bytes
@@ -683,7 +665,7 @@ static void aux_defaults(void) {
 }
 
 static uint8_t aux_packet_buttons(void) {
-    return (uint8_t)((aux_buttons & PACKET_BUTTONS) | aux_held);
+    return (uint8_t)((aux_buttons & PACKET_BUTTONS) | kbc_touchpad_buttons());
 }
 
 // 2:1 scaling, which only stream mode's reports get.
@@ -701,7 +683,23 @@ static int32_t clamp_move(int32_t move) {
     return move < PACKET_MOVE_MIN ? PACKET_MOVE_MIN : move;
 }
 
+// What has accumulated as a packet of the chipset's touchpad's trackpoint,
+// which has no wheel.
+static void aux_trackpoint_packet(void) {
+    uint8_t packet[KBC_TOUCHPAD_TRACKPOINT_SIZE];
+    kbc_touchpad_trackpoint_packet(&aux_dx, &aux_dy, aux_packet_buttons(), packet);
+    for (size_t i = 0; i < sizeof(packet); i++) {
+        queue_put(&aux_queue, packet[i]);
+    }
+    aux_dz = 0;
+    aux_buttons_changed = false;
+}
+
 static void aux_packet(bool stream) {
+    if (kbc_touchpad_trackpoint()) {
+        aux_trackpoint_packet();
+        return;
+    }
     int32_t dx = clamp_move(aux_dx);
     int32_t dy = clamp_move(aux_dy);
     aux_dx -= dx;
@@ -736,7 +734,9 @@ static void aux_packet(bool stream) {
 // What has accumulated, as far as there is room: more goes once the guest
 // reads.
 static void aux_flush(void) {
-    if (!aux_enabled || aux_remote || aux_wrap || real_under_way(&real_aux_stream)) {
+    bool pausing = kbc_touchpad_after_pause_only() && !gap_expired(&real_aux_stream, rdtsc());
+    if (!aux_enabled || aux_remote || aux_wrap || real_under_way(&real_aux_stream)
+     || !kbc_touchpad_shares() || pausing) {
         return;
     }
     while ((aux_dx != 0 || aux_dy != 0 || aux_dz != 0 || aux_buttons_changed)
@@ -761,8 +761,13 @@ static void aux_rate_set(uint8_t rate) {
 }
 
 static void aux_command(uint8_t byte) {
-    answers_allow(&real_aux_stream, byte == AUX_RESET ? REAL_MOUSE_RESET_MS : REAL_ANSWER_MS);
-    if (aux_wrap && byte != AUX_WRAP_OFF && byte != AUX_RESET) {
+    if (real_aux && kbc_touchpad_argument_due()) {
+        answers_allow(&real_aux_stream, REAL_ANSWER_MS);
+        aux_answer(I8042_DEVICE_ACK);
+        return;
+    }
+    answers_allow(&real_aux_stream, byte == KBC_AUX_RESET ? REAL_MOUSE_RESET_MS : REAL_ANSWER_MS);
+    if (aux_wrap && byte != KBC_AUX_WRAP_OFF && byte != KBC_AUX_RESET) {
         aux_answer(byte);
         return;
     }
@@ -779,22 +784,22 @@ static void aux_command(uint8_t byte) {
         return;
     }
     switch (byte) {
-        case AUX_SCALING_1_1: {
+        case KBC_AUX_SCALING_1_1: {
             aux_scaled = false;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_SCALING_2_1: {
+        case KBC_AUX_SCALING_2_1: {
             aux_scaled = true;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_RESOLUTION: {
+        case KBC_AUX_RESOLUTION: {
             aux_expecting = AUX_EXPECT_RESOLUTION;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_STATUS: {
+        case KBC_AUX_STATUS: {
             uint8_t status = (uint8_t)((aux_remote ? STATUS_REMOTE : 0)
                                      | (aux_enabled ? STATUS_ENABLED : 0)
                                      | (aux_scaled ? STATUS_SCALING : 0)
@@ -807,60 +812,60 @@ static void aux_command(uint8_t byte) {
             aux_answer(aux_rate);
             break;
         }
-        case AUX_STREAM: {
+        case KBC_AUX_STREAM: {
             aux_remote = false;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_READ_DATA: {
+        case KBC_AUX_READ_DATA: {
             aux_answer(I8042_DEVICE_ACK);
             if (!real_aux) {
                 aux_packet(false);
             }
             break;
         }
-        case AUX_WRAP_OFF: {
+        case KBC_AUX_WRAP_OFF: {
             aux_wrap = false;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_WRAP_ON: {
+        case KBC_AUX_WRAP_ON: {
             aux_wrap = true;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_REMOTE: {
+        case KBC_AUX_REMOTE: {
             aux_remote = true;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_IDENTIFY: {
+        case KBC_AUX_IDENTIFY: {
             aux_awaiting_id = real_aux;
             aux_answer(I8042_DEVICE_ACK);
             aux_answer(aux_id);
             break;
         }
-        case AUX_SAMPLE_RATE: {
+        case KBC_AUX_SAMPLE_RATE: {
             aux_expecting = AUX_EXPECT_SAMPLE_RATE;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_ENABLE: {
+        case KBC_AUX_ENABLE: {
             aux_enabled = true;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_DISABLE: {
+        case KBC_AUX_DISABLE: {
             aux_enabled = false;
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_DEFAULTS: {
+        case KBC_AUX_DEFAULTS: {
             aux_defaults();
             aux_answer(I8042_DEVICE_ACK);
             break;
         }
-        case AUX_RESEND: {
+        case KBC_AUX_RESEND: {
             if (real_aux) {
                 answer_owed(&real_aux_stream);
             } else {
@@ -868,9 +873,8 @@ static void aux_command(uint8_t byte) {
             }
             break;
         }
-        case AUX_RESET: {
+        case KBC_AUX_RESET: {
             aux_defaults();
-            aux_held = 0;
             aux_wrap = false;
             aux_id = AUX_ID_STANDARD;
             if (!real_aux) {
@@ -1068,6 +1072,7 @@ static void data_write(uint8_t value) {
             ram[0] &= (uint8_t)~I8042_CCB_AUX_DISABLED;
             aux_command(value);
             if (real_aux) {
+                kbc_touchpad_command(value);
                 real_send(true, value);
             }
             output_refill();
@@ -1277,7 +1282,7 @@ void kbc_key(uint16_t usage, bool pressed, uint8_t modifiers) {
 
 void kbc_pointer(int32_t dx, int32_t dy, int32_t wheel, uint32_t buttons) {
     spinlock_acquire(&lock);
-    if (aux_enabled || aux_remote) {
+    if ((aux_enabled || aux_remote) && kbc_touchpad_shares()) {
         aux_dx += dx;
         // PS/2's grows upwards, and its wheel towards the user.
         aux_dy -= dy;
@@ -1349,7 +1354,7 @@ void kbc_resume(bool slept) {
     spinlock_acquire(&lock);
     real_keyboard_stream = (struct real_stream){ 0 };
     real_aux_stream = (struct real_stream){ 0 };
-    aux_held = 0;
+    kbc_touchpad_reset();
     i8042_resume(slept);
     spinlock_release(&lock);
 }
