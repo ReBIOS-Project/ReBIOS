@@ -443,6 +443,28 @@ static bool apply_legacy_ports(const struct setting *setting, struct span value)
     return true;
 }
 
+// channel:port, e.g. 1:0xc060: the 8237 channel and the DDMA slave's ports.
+static bool apply_isa_dma_slave(const struct setting *setting, struct span value) {
+    size_t colon = find_char(value, ':');
+    uint32_t channel;
+    uint32_t port;
+    if (colon == value.len
+     || !parse_integer(trim(span_before(value, colon), is_blank), &channel)
+     || !parse_integer(trim(span_after(value, colon), is_blank), &port)) {
+        return false;
+    }
+    // The first controller's channels, whose transfers are bytes, and a
+    // slave's 16 ports, aligned as DDMA places them, above the ISA ports.
+    if (channel > 3 || port < 0x1000 || port > 0xfff0 || (port & 0xf) != 0) {
+        return false;
+    }
+    config.isa_dma_slave_specified = true;
+    config.isa_dma_slave_channel = (uint8_t)channel;
+    config.isa_dma_slave_port = (uint16_t)port;
+    printf("  %s = %u:%#x\n", setting->name, (unsigned)channel, (unsigned)port);
+    return true;
+}
+
 static const struct setting settings[] = {
     { .name = "serial", .apply = apply_boolean, .flag = &config.serial },
     { .name = "serial_port", .apply = apply_serial_port },
@@ -452,6 +474,7 @@ static const struct setting settings[] = {
     { .name = "pci_irqs", .apply = apply_pci_irqs },
     { .name = "legacy_io", .apply = apply_legacy_io },
     { .name = "legacy_ports", .apply = apply_legacy_ports },
+    { .name = "isa_dma_slave", .apply = apply_isa_dma_slave },
     { .name = "vgabios", .apply = apply_vgabios },
     { .name = "vga", .apply = apply_vga },
     { .name = "vga_emulation", .apply = apply_vga_emulation },
@@ -720,5 +743,8 @@ void config_to_handoff(struct handoff_config *out) {
         out->legacy_ports[i].first = config.legacy_ports[i].first;
         out->legacy_ports[i].last = config.legacy_ports[i].last;
     }
+    out->isa_dma_slave_specified = config.isa_dma_slave_specified;
+    out->isa_dma_slave_channel = config.isa_dma_slave_channel;
+    out->isa_dma_slave_port = config.isa_dma_slave_port;
     memcpy(out->pci_irqs, config.pci_irqs, config.pci_irq_count);
 }
