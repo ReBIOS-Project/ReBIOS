@@ -355,7 +355,8 @@ void i8042_init(bool translate) {
     write_ccb(ccb);
     printf(
         "Keyboard controller, command byte %#x from the firmware, %s keyboard%s, %s mouse\n",
-        firmware_ccb, keyboard ? "with a" : "with no",
+        firmware_ccb,
+        keyboard ? "with a" : "with no",
         keyboard_assumed(translate) ? " (not asked for its ID, as on a portable machine)" : "",
         aux_device ? "a" : "no"
     );
