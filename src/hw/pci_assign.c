@@ -71,7 +71,7 @@
 // windows, which then leave no room.
 #define E820_CLIP_YEAR_END 2023
 
-struct e820_entry {
+struct e820_range {
     uint64_t base;
     uint64_t end;
     uint8_t type;
@@ -93,7 +93,7 @@ static const struct no_e820_quirk no_e820_quirks[] = {
     { "", "", "", "X170KM-G" }
 };
 
-static struct e820_entry *e820;
+static struct e820_range *e820;
 static size_t e820_count;
 static bool e820_clips;
 
@@ -180,13 +180,13 @@ static void e820_make(void) {
         if (type == 0) {
             continue;
         }
-        e820 = heap_grow(e820, e820_count, &capacity, sizeof(struct e820_entry), 64);
+        e820 = heap_grow(e820, e820_count, &capacity, sizeof(struct e820_range), 64);
         size_t at = e820_count++;
         while (at > 0 && e820[at - 1].base > d->physical_start) {
             e820[at] = e820[at - 1];
             at--;
         }
-        e820[at] = (struct e820_entry){ d->physical_start, d_end, type };
+        e820[at] = (struct e820_range){ d->physical_start, d_end, type };
     }
     size_t kept = 0;
     for (size_t i = 0; i < e820_count; i++) {
@@ -247,7 +247,7 @@ static uint64_t ram_alignment(uint64_t at) {
 static void room_take_e820(struct range_list *room, uintptr_t base, uintptr_t end) {
     e820_make();
     for (size_t i = 0; i < e820_count; i++) {
-        const struct e820_entry *e = &e820[i];
+        const struct e820_range *e = &e820[i];
         bool busy = e->type == E820_RAM || e->type == E820_ACPI || e->type == E820_NVS
                  || e->type == E820_UNUSABLE || e->base < ONE_MIB;
         bool child = e->base >= base && e->end <= end && (e->base != base || e->end != end);
