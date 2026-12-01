@@ -268,7 +268,7 @@ efi_status efi_main(efi_handle image_handle, struct efi_system_table *system_tab
         config.serial_port = fwtables_serial_port(&serial_clock);
     }
     // A serial card's port only answers once its I/O decoding is on.
-    struct handoff_pci_address serial_card;
+    struct handoff_pci_address serial_card = { 0 };
     bool serial_on_card = config.serial && pci_io_enable_io_port(config.serial_port, &serial_card);
     const char *serial_refused = log_init(
         config.serial ? config.serial_port : 0, config.serial_baud, serial_clock, config.verbose
