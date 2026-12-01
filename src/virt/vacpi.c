@@ -948,9 +948,9 @@ static uacpi_object *cst_for_guest(struct method *m, uacpi_object *cst) {
     uacpi_object *usable = cst_usable(cst);
     size_t given = 0;
     if (usable != NULL) {
-        uacpi_object_array kept;
+        uacpi_object_array kept = { .objects = NULL, .count = 0 };
         uacpi_object_get_package(usable, &kept);
-        given = kept.count - 1;
+        given = kept.count != 0 ? kept.count - 1 : 0;
     } else {
         usable = cst_c1_only();
     }
