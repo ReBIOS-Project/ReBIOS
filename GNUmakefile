@@ -21,6 +21,11 @@
 # Delete the target of a failed recipe.
 .DELETE_ON_ERROR:
 
+# GNU make before 3.81 takes this for an undefined variable.
+ifeq ($(or yes),)
+    $(error GNU make 3.81 or later is required)
+endif
+
 # This is the name that our final executable will have.
 # Change as needed.
 override OUTPUT := rebios
@@ -152,8 +157,16 @@ ifneq ($(BUILD_GOALS),)
     endif
     override TCH_ARCH := x86_64
     override TCH_TARGET_MACRO := __x86_64__
+    override TCH_TARGET_FLAGS := -m64
     override TCH_CLANG_TARGET := x86_64-unknown-none-elf
+    # The oldest versions that the build and its dependencies work with.
+    override TCH_MIN_GCC := 12
+    override TCH_MIN_CLANG := 12
+    override TCH_MIN_LLD := 9
+    override TCH_MIN_GNU_OBJCOPY := 2.18
+    override TCH_MIN_LLVM_OBJCOPY := 8
     override TCH_SELECTORS := TOOLCHAIN TOOLCHAIN_PREFIX
+    override TCH_TOOLS := OBJCOPY
     override TCH_CROSS_HINT := use TOOLCHAIN=llvm or a cross compiler for x86_64 with TOOLCHAIN_PREFIX
     include gmake-toolchain-helper/init.mk
 endif
@@ -181,6 +194,7 @@ override CFLAGS += \
     -fdata-sections \
     -m64 \
     -march=x86-64 \
+    -mno-80387 \
     -mno-mmx \
     -mno-sse \
     -mno-red-zone
@@ -231,11 +245,6 @@ override CFLAGS += \
 override CFLAGS += \
     $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
 
-# GCC needs this flag for interrupt handlers and Clang below 3.9 has no
-# name for it, where only a long double could reach the x87.
-override CFLAGS += \
-    $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mno-80387)
-
 # Older GCCs need this for ms_abi calls. Clang has no such flag.
 ifneq ($(TCH_CC_IS_CLANG),1)
     override CFLAGS += \
@@ -258,6 +267,11 @@ endif
 # its own default on to the linker.
 override LDFLAGS += \
     $(call TCH_DRIVER_HAS_LINK_FLAG,-pie)
+
+# Check that the linker links correctly, now that the flags are final.
+ifneq ($(BUILD_GOALS),)
+    include gmake-toolchain-helper/link.mk
+endif
 
 # Use "find" to glob all *.c, *.S, and *.asm files in the tree and obtain the
 # object and header dependency file names.

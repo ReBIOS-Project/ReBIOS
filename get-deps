@@ -70,12 +70,12 @@ clone_repo_commit \
 clone_repo_commit \
     https://github.com/osdev0/gmake-toolchain-helper.git \
     gmake-toolchain-helper \
-    4ca08736be746ee7ccb2c42959144afd99a02434
+    5c733e59d8a5171e034dddd399601cdbf1cbcbfe
 
 clone_repo_commit \
     https://github.com/PicoEFI/PicoEFI.git \
     picoefi \
-    9065da08260729e932531110a5a7fb90c0022aa9
+    8f5de45b34608528ebab11d76229852ff4b80ab9
 
 clone_repo_commit \
     https://github.com/charlesnicholson/nanoprintf.git \
