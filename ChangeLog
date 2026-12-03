@@ -1,3 +1,44 @@
+2026-12-03  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 0.14.1 ***
+
+    Noteworthy changes compared to the previous release, 0.14.0:
+
+    Bug fixes:
+        - Give USB keyboards and mice to the OS's 8042 again where the
+          machine has a PS/2 keyboard or mouse of its own, as before 0.14.0,
+          which left them dead under DOS, Windows 98, and SeaBIOS's menu on
+          machines with a built-in PS/2 keyboard or touchpad, such as the
+          ROG Ally (#41).
+        - Merge USB keyboards' and mice's input with that of the machine's
+          own PS/2 devices as PC keyboard controllers that merge two devices
+          do: whole packets and scan codes one after the other, and a button
+          held on either mouse in both mice's packets. A USB mouse's packet
+          could land in the middle of a touchpad's, so that the cursor
+          jumped or clicked by itself, and a USB key's code between a
+          prefix and its scan code, which made another key of it.
+        - Keep USB mice working while the OS has a Synaptics or ALPS
+          touchpad in its vendor's mode, their packets going between the
+          touchpad's whole ones, or an Elantech one with a trackpoint, their
+          movement going as the trackpoint's; with other touchpads in their
+          vendors' modes, USB mice move the pointer no more until the OS
+          resets the touchpad. Both mice's packets were misread.
+        - Stop the UEFI driver of each card whose legacy option ROM runs
+          before ReBIOS leaves boot services, so that the ROM finds its card
+          as no driver left it, where an Intel I210's PXE ROM stopped at
+          DHCP (#38).
+        - Keep an AMD card's framebuffer aperture at its host address for
+          its video BIOS also behind more than one PCI bridge, as on Navi
+          cards behind their switch, where the video BIOS found it
+          elsewhere.
+
+    Miscellaneous:
+        - Refuse toolchains older than those that build ReBIOS, GCC 12,
+          Clang 12, and LLD 9, and GNU make before 3.81, saying which version
+          is needed, and check that the linker links correctly and that
+          objcopy takes what it links, as the latest PicoEFI C template
+          does.
+
 2026-11-28  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 0.14.0 ***
