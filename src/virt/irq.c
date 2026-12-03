@@ -25,6 +25,8 @@
 #include <uacpi/tables.h>
 #include <uacpi/utilities.h>
 #include <virt/irq.h>
+#include <core.h>
+#include <handoff.h>
 #include <hw/acpi.h>
 #include <hw/acpi_irq.h>
 #include <hw/ioapic.h>
@@ -537,17 +539,25 @@ void irq_route_pci(const struct irq_pci_line *lines, size_t count, uint16_t isa_
     if (uacpi_table_fadt(&fadt) == UACPI_STATUS_OK && fadt->sci_int < ISA_IRQS) {
         taken |= (uint32_t)1 << fadt->sci_int;
     }
-    uint8_t pool[ARRAY_COUNT(pci_irqs)];
+    // rebios.ini's pci_irqs, else the period order.
+    const uint8_t *order = pci_irqs;
+    size_t order_size = ARRAY_COUNT(pci_irqs);
+    if (core_handoff->config.pci_irq_count != 0) {
+        order = core_handoff->config.pci_irqs;
+        order_size = core_handoff->config.pci_irq_count;
+    }
+    uint8_t pool[HANDOFF_MAX_PCI_IRQS];
     size_t pool_size = 0;
-    for (size_t i = 0; i < ARRAY_COUNT(pci_irqs); i++) {
-        if ((taken & ((uint32_t)1 << pci_irqs[i])) == 0) {
-            pool[pool_size++] = pci_irqs[i];
+    for (size_t i = 0; i < order_size; i++) {
+        if ((taken & ((uint32_t)1 << order[i])) == 0) {
+            pool[pool_size++] = order[i];
         }
     }
-    // With none free, PCI shares those it had of old.
+    // With none free, PCI shares those it had of old, or those pci_irqs
+    // names, whatever else they carry.
     if (pool_size == 0) {
-        memcpy(pool, pci_irqs, PERIOD_PCI_IRQS);
-        pool_size = PERIOD_PCI_IRQS;
+        pool_size = order == pci_irqs ? PERIOD_PCI_IRQS : order_size;
+        memcpy(pool, order, pool_size);
     }
 
     spinlock_acquire(&lock);

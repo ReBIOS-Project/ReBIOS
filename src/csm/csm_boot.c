@@ -385,6 +385,7 @@ void csm_boot_returned(struct vcpu *v) {
             printf("Legacy BIOS ready to boot, status %#x\n", status);
             free_uma_absent();
             lock_roms();
+            pci_open_legacy_io();
             csm.stage = STAGE_BOOT;
             csm_call(v, CSM_COMPAT16_BOOT, 0);
             break;
