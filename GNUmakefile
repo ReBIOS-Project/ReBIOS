@@ -147,10 +147,10 @@ LDFLAGS :=
 
 # The goals other than cleaning, uninstalling, and making a release tarball,
 # which need neither the dependencies nor a toolchain.
-override BUILD_GOALS := $(filter-out clean distclean dist uninstall,$(or $(MAKECMDGOALS),all))
+override BUILD_GOALS := $(filter-out clean distclean dist uninstall,$(or $(value MAKECMDGOALS),all))
 
 # Ensure the dependencies have been obtained, and set up the toolchain
-# helper, which records the flags as given, before the internal ones.
+# helper, which makes Clang target the architecture.
 ifneq ($(BUILD_GOALS),)
     ifeq ($(wildcard .deps-obtained),)
         $(error Please run the ./get-deps script first)
@@ -163,9 +163,6 @@ ifneq ($(BUILD_GOALS),)
     override TCH_MIN_GCC := 12
     override TCH_MIN_CLANG := 12
     override TCH_MIN_LLD := 9
-    override TCH_MIN_GNU_OBJCOPY := 2.18
-    override TCH_MIN_LLVM_OBJCOPY := 8
-    override TCH_SELECTORS := TOOLCHAIN TOOLCHAIN_PREFIX
     override TCH_TOOLS := OBJCOPY
     override TCH_CROSS_HINT := use TOOLCHAIN=llvm or a cross compiler for x86_64 with TOOLCHAIN_PREFIX
     include gmake-toolchain-helper/init.mk
@@ -231,8 +228,8 @@ override LDFLAGS += \
     -Wl,-T,picoefi/src/x86_64/link_script.lds \
     -Wl,-m,elf_x86_64
 
-# Check the toolchain with the internal flags, which also makes Clang target
-# the architecture and link with LLD unless LDFLAGS picks another linker.
+# Check the toolchain with the internal flags, which also makes Clang link
+# with LLD unless LDFLAGS picks another linker.
 ifneq ($(BUILD_GOALS),)
     include gmake-toolchain-helper/check.mk
 endif
@@ -251,22 +248,22 @@ ifneq ($(TCH_CC_IS_CLANG),1)
         -maccumulate-outgoing-args
 endif
 
-# Pack relative relocations where the linker can, as RELR tables take a
-# fraction of the room. LLD before 15 only knows --pack-dyn-relocs.
-ifneq ($(call TCH_LINKER_HAS_Z_FLAG,pack-relative-relocs),)
-    override LDFLAGS += \
-        -Wl,-z,pack-relative-relocs
-else
-    ifneq ($(call TCH_LINKER_HAS_FLAG,--pack-dyn-relocs),)
-        override LDFLAGS += \
-            -Wl,--pack-dyn-relocs=relr
-    endif
-endif
-
 # Tell the compiler as well if it takes the flag, as it otherwise passes
 # its own default on to the linker.
 override LDFLAGS += \
     $(call TCH_DRIVER_HAS_LINK_FLAG,-pie)
+
+# Pack relative relocations where the linker can and objcopy takes them, as
+# RELR tables take a fraction of the room. LLD before 15 only knows
+# --pack-dyn-relocs.
+override RELR_LDFLAGS := $(call TCH_LINKER_HAS_Z_FLAG,pack-relative-relocs)
+ifeq ($(RELR_LDFLAGS),)
+    ifneq ($(call TCH_LINKER_HAS_FLAG,--pack-dyn-relocs),)
+        override RELR_LDFLAGS := -Wl,--pack-dyn-relocs=relr
+    endif
+endif
+override LDFLAGS += \
+    $(call TCH_DRIVER_LINKS_WITH,$(RELR_LDFLAGS))
 
 # Check that the linker links correctly, now that the flags are final.
 ifneq ($(BUILD_GOALS),)
@@ -294,7 +291,7 @@ all:
 
 # Each kind of file depends on records of the variables it is built with,
 # named after them, which the toolchain helper remakes when they change.
-override TCH_RECORDS := $(addprefix obj/,CC OBJCOPY CFLAGS CPPFLAGS LDFLAGS NASMFLAGS)
+override TCH_RECORDS := $(addprefix obj/,CC OBJCOPY CFLAGS CPPFLAGS LDFLAGS NASMFLAGS OBJ)
 ifneq ($(BUILD_GOALS),)
     include gmake-toolchain-helper/records.mk
 endif
@@ -305,13 +302,17 @@ bin/$(OUTPUT).efi: bin/$(OUTPUT) GNUmakefile obj/OBJCOPY
 	$(OBJCOPY) -O binary $< $@
 
 # Link rules for the final executable.
-bin/$(OUTPUT): GNUmakefile obj/CC obj/CFLAGS obj/LDFLAGS picoefi/src/x86_64/link_script.lds $(OBJ)
+bin/$(OUTPUT): GNUmakefile obj/CC obj/CFLAGS obj/LDFLAGS obj/OBJ picoefi/src/x86_64/link_script.lds $(OBJ)
 	mkdir -p "$(dir $@)"
 	$(CC) $(CFLAGS) $(LDFLAGS) $(OBJ) -o $@
 
 # The compiler may emit calls to the memory functions and the compiler
 # runtime that LTO does not account for, so never build those with LTO.
 obj/src/memory.c.o obj/freestanding-lgrt/src/freestanding-lgrt.c.o: override CFLAGS += -fno-lto
+
+# PicoEFI's relocator, which entry.S calls before anything is relocated, is
+# never built with LTO either, so that no other code is mixed into it.
+obj/picoefi/src/x86_64/reloc.c.o: override CFLAGS += -fno-lto
 
 # The emulated VGA's drawing kernels for each SIMD level, among which each
 # processor picks at start (src/sys/simd.h), are built with that level's
@@ -412,7 +413,7 @@ clean:
 # Remove everything built and generated including downloaded dependencies.
 .PHONY: distclean
 distclean: clean
-	rm -rf .deps-obtained .cache compile_commands.json freestanding-c-hdrs freestanding-lgrt gmake-toolchain-helper picoefi nanoprintf flanterm uACPI tendril seabios edk2-ovmf-bins edk2-ovmf-bins.tar.gz
+	rm -rf .deps-obtained .cache compile_commands.json freestanding-c-hdrs freestanding-lgrt gmake-toolchain-helper picoefi nanoprintf flanterm uACPI tendril seabios boot edk2-ovmf-bins edk2-ovmf-bins.tar.gz
 
 # Release tarballs are named after the commit's tag, without its "v", or else
 # after its abbreviated hash, and their files are dated as the commit is.
