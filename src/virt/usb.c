@@ -108,11 +108,15 @@ static uint8_t *pool_used;
 
 struct usb_hid {
     struct tendril_hid *hid;
+    struct usb_hid *next;
+    // The buttons it holds, as its last event gave them.
+    uint32_t buttons;
     bool placed;
     int32_t x;
     int32_t y;
 };
 
+static struct usb_hid *hids;
 static struct tendril_hid *keyboards[MAX_KEYBOARDS];
 static uint8_t leds;
 static size_t hid_devices;
@@ -316,6 +320,8 @@ void tendril_glue_log(int level, const char *message) {
 static void hid_attach(struct tendril_hid *hid) {
     struct usb_hid *h = kmalloc(sizeof(struct usb_hid));
     h->hid = hid;
+    h->next = hids;
+    hids = h;
     tendril_hid_set_user(hid, h);
     hid_devices++;
     if ((tendril_hid_kinds(hid) & TENDRIL_HID_KEYBOARD) == 0) {
@@ -333,12 +339,19 @@ static void hid_attach(struct tendril_hid *hid) {
 // The keys and buttons it still held came up before, as Tendril releases them
 // (its docs/API.md, the HID class driver).
 static void hid_detach(struct tendril_hid *hid) {
+    struct usb_hid *h = tendril_hid_user(hid);
     for (size_t i = 0; i < MAX_KEYBOARDS; i++) {
         if (keyboards[i] == hid) {
             keyboards[i] = NULL;
         }
     }
-    kfree(tendril_hid_user(hid));
+    for (struct usb_hid **link = &hids; *link != NULL; link = &(*link)->next) {
+        if (*link == h) {
+            *link = h->next;
+            break;
+        }
+    }
+    kfree(h);
     hid_devices--;
 }
 
@@ -355,11 +368,22 @@ static int32_t absolute_counts(int32_t value, int32_t min, int32_t max) {
     return (int32_t)(((int64_t)value - min) * ABSOLUTE_SPAN / span);
 }
 
+// The buttons any pointer holds, which the 8042's mouse reports as one, as
+// keyboard controllers that merge mice report the OR of the buttons each last
+// gave (Active PS/2 Multiplexing 1.1, 2.2).
+static uint32_t hid_buttons(void) {
+    uint32_t buttons = 0;
+    for (const struct usb_hid *h = hids; h != NULL; h = h->next) {
+        buttons |= h->buttons;
+    }
+    return buttons;
+}
+
 static void hid_pointer(struct tendril_hid *hid, const struct tendril_hid_pointer_event *event) {
+    struct usb_hid *h = tendril_hid_user(hid);
     int32_t dx = event->dx;
     int32_t dy = event->dy;
     if (event->absolute) {
-        struct usb_hid *h = tendril_hid_user(hid);
         int32_t x = absolute_counts(event->x, event->x_min, event->x_max);
         int32_t y = absolute_counts(event->y, event->y_min, event->y_max);
         dx = h->placed ? x - h->x : 0;
@@ -368,7 +392,8 @@ static void hid_pointer(struct tendril_hid *hid, const struct tendril_hid_pointe
         h->x = x;
         h->y = y;
     }
-    kbc_pointer(dx, dy, event->wheel, event->buttons);
+    h->buttons = event->buttons;
+    kbc_pointer(dx, dy, event->wheel, hid_buttons());
 }
 
 static const struct tendril_hid_callbacks hid_callbacks = {
