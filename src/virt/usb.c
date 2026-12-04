@@ -499,6 +499,18 @@ static void usb_main(void *arg) {
         // docs/API.md, Conventions): the asking comes before the polls.
         usb_disk_work();
         leds_follow();
+        // EHCI controllers are taken before their UHCI and OHCI companions,
+        // which have the ports until then and would take high-speed devices at
+        // full speed (Tendril's docs/API.md, tendril_hc_add()), as Linux 7.3
+        // loads ehci_pci before uhci_pci and ohci_pci (their MODULE_SOFTDEP).
+        for (size_t i = 0; i < controller_count; i++) {
+            struct usb_controller *c = &controllers[i];
+            int state = atomic_load_explicit(&c->state, memory_order_acquire);
+            if (c->type == TENDRIL_HC_EHCI && state == USB_CONTROLLER_STATE_WAITING
+             && atomic_load_explicit(&c->release_why, memory_order_acquire) == NULL) {
+                controller_take(c);
+            }
+        }
         uint64_t next = UINT64_MAX;
         bool ready = true;
         for (size_t i = 0; i < controller_count; i++) {
