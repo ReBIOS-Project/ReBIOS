@@ -108,7 +108,6 @@ static uint8_t *pool_used;
 
 struct usb_hid {
     struct tendril_hid *hid;
-    uint8_t held[32];
     bool placed;
     int32_t x;
     int32_t y;
@@ -331,34 +330,20 @@ static void hid_attach(struct tendril_hid *hid) {
     }
 }
 
-// The keys it still holds come up, as they would not for the guest otherwise.
+// The keys and buttons it still held came up before, as Tendril releases them
+// (its docs/API.md, the HID class driver).
 static void hid_detach(struct tendril_hid *hid) {
-    struct usb_hid *h = tendril_hid_user(hid);
     for (size_t i = 0; i < MAX_KEYBOARDS; i++) {
         if (keyboards[i] == hid) {
             keyboards[i] = NULL;
         }
     }
-    for (size_t key = 0; key < sizeof(h->held) * 8; key++) {
-        if ((h->held[key / 8] & (1 << (key % 8))) != 0) {
-            kbc_key((uint16_t)key, false, 0);
-        }
-    }
-    kbc_pointer(0, 0, 0, 0);
-    kfree(h);
+    kfree(tendril_hid_user(hid));
     hid_devices--;
 }
 
 static void hid_key(struct tendril_hid *hid, uint16_t key, bool pressed, uint8_t modifiers) {
-    struct usb_hid *h = tendril_hid_user(hid);
-    if (key / 8 < sizeof(h->held)) {
-        uint8_t bit = (uint8_t)(1 << (key % 8));
-        if (pressed) {
-            h->held[key / 8] |= bit;
-        } else {
-            h->held[key / 8] &= (uint8_t)~bit;
-        }
-    }
+    (void)hid;
     kbc_key(key, pressed, modifiers);
 }
 
