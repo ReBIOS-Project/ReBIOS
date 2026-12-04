@@ -469,9 +469,13 @@ static void map_again(uintptr_t base, uintptr_t end) {
     }
 }
 
-// The lower register's address bits all ones, as the guest sizes the BAR.
+// The lower register's address bits all ones, or a 64-bit BAR's upper
+// register's, as the guest sizes the BAR, a register at a time, which it may
+// do with the memory decoding on.
 static bool sizing(const struct vbar *b) {
-    return (uint32_t)b->guest == ((uint32_t)bar_mask(b) & BAR_ADDRESS);
+    uint64_t mask = bar_mask(b);
+    return (uint32_t)b->guest == ((uint32_t)mask & BAR_ADDRESS)
+        || (b->kind == PCI_ENUM_BAR_MEM64 && (uint32_t)(b->guest >> 32) == (uint32_t)(mask >> 32));
 }
 
 static void bar_log(const struct vbar *b, const char *what) {
