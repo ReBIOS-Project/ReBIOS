@@ -433,9 +433,13 @@ static void controller_let_go(struct usb_controller *c) {
     }
 }
 
+// Its registers are its BAR's, all of it that is mapped, which Tendril keeps
+// within where a broken controller's registers point past it (Tendril's
+// docs/API.md, tendril_hc_add()).
 static void controller_take(struct usb_controller *c) {
     struct tendril_hc_config config = {
-        .type = c->type, .ctx = c, .pci = true, .irq = false, .quirks = 0
+        .type = c->type, .ctx = c, .pci = true, .irq = false, .quirks = 0,
+        .regs_size = c->mmio != NULL ? c->mmio_size : c->port_count
     };
     int status = tendril_hc_add(&config, &c->hc);
     if (status != TENDRIL_OK) {
