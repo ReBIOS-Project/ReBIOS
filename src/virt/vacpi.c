@@ -584,6 +584,26 @@ static void release(struct aml *a) {
     helper(a, "MBXM");
 }
 
+// If (Local) { Store (DerefOf (Index (Package (1) {}, Zero)), Local) }: where
+// the firmware's method failed, as the status in local says, the guest's fails
+// too, as its own interpreter would have failed on the firmware's code, on the
+// reference to an uninitialised element (ACPI 6.6, 19.6.30). It comes after
+// the mailbox's mutex is released, which the error leaves free then.
+static void fail_if(struct aml *a, size_t local) {
+    aml_begin(a, AML_IF);
+    aml_local(a, local);
+    aml_op(a, AML_STORE);
+    aml_op(a, AML_DEREF_OF);
+    aml_op(a, AML_INDEX);
+    aml_begin(a, AML_PACKAGE);
+    aml_byte(a, 1);
+    aml_end(a);
+    aml_byte(a, AML_ZERO);
+    aml_byte(a, AML_ZERO);
+    aml_local(a, local);
+    aml_end(a);
+}
+
 static bool crs_replaced(uacpi_namespace_node *device);
 static bool resource_name(const char name[static 4]);
 static bool template_object(uacpi_object **obj, bool to_guest);
@@ -1209,7 +1229,11 @@ static void emit_method(
     aml_int(a, index);
     aml_int(a, args);
     aml_local(a, 0);
+    aml_op(a, AML_STORE);
+    helper(a, "MCST");
+    aml_local(a, 1);
     release(a);
+    fail_if(a, 1);
     aml_op(a, AML_RETURN);
     aml_local(a, 0);
     aml_end(a);
@@ -3256,6 +3280,10 @@ static void emit_rcal(struct aml *a) {
     aml_name(a, "MARC");
     store_int_name(a, FUNCTION_CALL, "MFUN");
     store_int_name(a, MAILBOX_RING, "DOOR");
+    // The call's status, which the element fetches of a package overwrite.
+    aml_op(a, AML_STORE);
+    aml_name(a, "MSTA");
+    aml_name(a, "MCST");
     // A package comes back element by element.
     aml_begin(a, AML_IF);
     aml_op(a, AML_LEQUAL);
@@ -3303,8 +3331,10 @@ static void emit_rcal(struct aml *a) {
     aml_arg(a, 0);
     aml_arg(a, 1);
     aml_local(a, 0);
+    store_names(a, "MCST", 1);
     aml_op(a, AML_RELEASE);
     aml_name(a, "MBXM");
+    fail_if(a, 1);
     aml_op(a, AML_RETURN);
     aml_local(a, 0);
     aml_end(a);
@@ -3663,6 +3693,7 @@ static void emit_mailbox_device(struct aml *a) {
     aml_name(a, "MBXM");
     aml_byte(a, 0);
     aml_name_int(a, "PICM", 0);
+    aml_name_int(a, "MCST", 0);
 
     aml_op(a, AML_NAME);
     aml_name(a, "CHRS");
