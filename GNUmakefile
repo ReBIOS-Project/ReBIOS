@@ -434,7 +434,7 @@ dist:
 	git -C "$(DIST_OUTPUT)/seabios" describe --always --tags --long >"$(DIST_OUTPUT)/seabios/.version"
 	cd "$(DIST_OUTPUT)" && rm -rf .gitignore .github
 	cd "$(DIST_OUTPUT)" && for d in freestanding-c-hdrs freestanding-lgrt gmake-toolchain-helper picoefi nanoprintf flanterm uACPI tendril seabios; do rm -rf "$$d/.git" "$$d/.github" "$$d/.gitignore"; done
-	rm -rf "$(DIST_OUTPUT)/nanoprintf/tests" "$(DIST_OUTPUT)/uACPI/tests"
+	rm -rf "$(DIST_OUTPUT)/nanoprintf/tests" "$(DIST_OUTPUT)/uACPI/tests" "$(DIST_OUTPUT)/tendril/tests"
 	find "$(DIST_OUTPUT)" -type f -perm -100 -exec chmod 755 '{}' +
 	find "$(DIST_OUTPUT)" -type f ! -perm -100 -exec chmod 644 '{}' +
 	TZ=UTC0 find "$(DIST_OUTPUT)" -exec touch -h -t $(DIST_DATE) '{}' +

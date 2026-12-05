@@ -193,6 +193,14 @@ void tendril_glue_dma_barrier(void) {
     asm volatile ("mfence" ::: "memory");
 }
 
+uint8_t tendril_glue_read8(void *ctx, uint32_t offset) {
+    struct usb_controller *c = ctx;
+    if (c->mmio == NULL) {
+        return inb((uint16_t)(c->port + offset));
+    }
+    return *(volatile uint8_t *)(c->mmio + offset);
+}
+
 uint16_t tendril_glue_read16(void *ctx, uint32_t offset) {
     struct usb_controller *c = ctx;
     if (c->mmio == NULL) {
@@ -207,6 +215,16 @@ uint32_t tendril_glue_read32(void *ctx, uint32_t offset) {
         return inl((uint16_t)(c->port + offset));
     }
     return *(volatile uint32_t *)(c->mmio + offset);
+}
+
+void tendril_glue_write8(void *ctx, uint32_t offset, uint8_t value) {
+    struct usb_controller *c = ctx;
+    asm volatile ("" ::: "memory");
+    if (c->mmio == NULL) {
+        outb((uint16_t)(c->port + offset), value);
+    } else {
+        *(volatile uint8_t *)(c->mmio + offset) = value;
+    }
 }
 
 void tendril_glue_write16(void *ctx, uint32_t offset, uint16_t value) {
