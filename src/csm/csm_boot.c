@@ -78,6 +78,9 @@ extern const uint8_t csm_thunk_end[];
 #define BIOS_BASE 0xf0000
 #define ROM_AREA_END 0x100000
 #define OPTION_ROM_ALIGN 2048
+// Compatibility16GetTableAddress()'s region of the 0xE0000 block (Intel CSM
+// Specification 0.98, 3.3.3).
+#define TABLE_REGION_E0000 0x2
 
 // Well above the 2 MiB the CSM16 keeps after boot, the rest being its scratch
 // memory while it starts up.
@@ -105,6 +108,7 @@ _Static_assert(
 #define STAGE_UPDATE_BBS 2
 #define STAGE_PREPARE_TO_BOOT 3
 #define STAGE_BOOT 4
+#define STAGE_VBIOS_SPACE 5
 
 static struct {
     int stage;
@@ -118,6 +122,15 @@ static struct {
     uintptr_t rom_end;
     // Where the legacy BIOS's code begins from the boot on.
     uintptr_t code_base;
+    // The emulated VGA's video BIOS's space in the CSM16's own segment, 0 for
+    // none, and whether the CSM16 was asked for it.
+    uintptr_t vbios_space;
+    bool vbios_space_asked;
+    // The image of the card's own VBIOS where the video BIOS runs from that
+    // space: where it goes, once the CSM16 is ready to boot.
+    const uint8_t *card;
+    size_t card_size;
+    uintptr_t card_at;
 } csm;
 
 static uint32_t e820_build(void) {
@@ -197,9 +210,9 @@ static void free_uma_absent(void) {
     }
 }
 
-// The option ROMs, and what the CSM16 keeps read-only from the end of its low
-// memory zone, which it reports as that of the free upper memory, are locked
-// as a BIOS locks its shadow RAM.
+// The option ROMs, the emulated VGA's video BIOS in its space, and what the
+// CSM16 keeps read-only from the end of its low memory zone, which it reports
+// as that of the free upper memory, are locked as a BIOS locks its shadow RAM.
 static void lock_roms(void) {
     uintptr_t roms_end = page_up(csm.rom_end);
     if (roms_end > ROM_AREA_BASE) {
@@ -208,6 +221,14 @@ static void lock_roms(void) {
             ROM_AREA_BASE, (unsigned long long)(roms_end - 1)
         );
         layout_read_only(ROM_AREA_BASE, roms_end - ROM_AREA_BASE);
+    }
+    if (csm.card != NULL) {
+        size_t size = page_up(VGABIOS_ROM_SIZE);
+        printf(
+            "The emulated VGA's video BIOS %#llx-%#llx is read-only\n",
+            (unsigned long long)csm.vbios_space, (unsigned long long)(csm.vbios_space + size - 1)
+        );
+        layout_read_only(csm.vbios_space, size);
     }
     uintptr_t start = csm.compat16->uma_address + csm.compat16->uma_size;
     start = page_up(start);
@@ -249,10 +270,26 @@ static void update_bbs(struct vcpu *v) {
     csm_call(v, CSM_COMPAT16_UPDATE_BBS, BOOT_TABLE);
 }
 
-// The emulated VGA's video BIOS as an option ROM, after the image of the
-// card's own VBIOS where it fits: the two in at most room bytes from address,
-// where the BIOS runs the video BIOS from its own segment (vgabios_segment()).
-// It is the host's VGA device's, where there is one.
+// The CSM16 is asked for the emulated VGA's video BIOS's space in the 0xE0000
+// block, whole pages, which it takes from its own low memory zone, and which
+// are locked as the option ROMs are.
+static void ask_vbios_space(struct vcpu *v) {
+    csm.vbios_space_asked = true;
+    csm.stage = STAGE_VBIOS_SPACE;
+    v->gprs.rax = CSM_COMPAT16_GET_TABLE_ADDRESS;
+    v->gprs.rbx = TABLE_REGION_E0000;
+    v->gprs.rcx = page_up(VGABIOS_ROM_SIZE);
+    v->gprs.rdx = PAGE_SIZE;
+    vcpu_set_rip(v, 0);
+}
+
+// The emulated VGA's video BIOS as an option ROM. The image of the card's own
+// VBIOS, where there is one that fits in room bytes, goes at address as it is,
+// where drivers read their card's tables, and the video BIOS runs from the
+// space the CSM16 gave it in its own segment (vgabios_segment()), the option
+// ROMs coming after the image, as after a VBIOS on a PC; where the CSM16 gave
+// none, the video BIOS goes after the image. It is the host's VGA device's,
+// where there is one.
 static const struct handoff_pci_rom *emulated_vbios(uintptr_t address, size_t room) {
     static struct handoff_pci_rom rom;
     if (rom.size != 0) {
@@ -264,14 +301,25 @@ static const struct handoff_pci_rom *emulated_vbios(uintptr_t address, size_t ro
     if (h->video.vbios_present) {
         card = (const uint8_t *)(uintptr_t)h->video.vbios.image;
         card_size = h->video.vbios.size;
-        if (!vgabios_card_fits(card_size, room)) {
+    }
+    size_t size;
+    uint8_t *image;
+    if (card != NULL && csm.vbios_space != 0 && card_size <= room) {
+        csm.card = card;
+        csm.card_size = card_size;
+        csm.card_at = address;
+        size = VGABIOS_ROM_SIZE;
+        image = page_alloc(page_count(size));
+        vgabios_rom_fill(image, csm.vbios_space, NULL, 0);
+    } else {
+        if (card != NULL && !vgabios_card_fits(card_size, room)) {
             card = NULL;
             card_size = 0;
         }
+        size = vgabios_rom_size(card_size);
+        image = page_alloc(page_count(size));
+        vgabios_rom_fill(image, address, card, card_size);
     }
-    size_t size = vgabios_rom_size(card_size);
-    uint8_t *image = page_alloc(page_count(size));
-    vgabios_rom_fill(image, address, card, card_size);
     if (card != NULL) {
         printf(
             "The card's VBIOS image is at %#llx as it is, and the emulated VGA's video BIOS, "
@@ -307,16 +355,26 @@ static void next_rom(struct vcpu *v) {
         );
         rom_max = (uint32_t)csm.image_base;
     }
+    size_t room = rom_max > csm.rom_end ? rom_max - csm.rom_end : 0;
+    if (video && csm.roms_done == 0 && vga_emulated() && h->video.vbios_present
+     && !csm.vbios_space_asked && h->video.vbios.size <= room) {
+        ask_vbios_space(v);
+        return;
+    }
 
     for (; csm.roms_done < rom_count; csm.roms_done++) {
         const struct handoff_pci_rom *rom;
         bool emulated = video && csm.roms_done == 0 && vga_emulated();
         if (video && csm.roms_done == 0) {
-            size_t room = rom_max > csm.rom_end ? rom_max - csm.rom_end : 0;
+            room = rom_max > csm.rom_end ? rom_max - csm.rom_end : 0;
             rom = emulated ? emulated_vbios(csm.rom_end, room) : &h->video.vbios;
         } else {
             rom = &h->pci_roms[csm.roms_done - (video ? 1 : 0)];
         }
+        // The video BIOS in its space needs room only for the card's image.
+        bool apart = emulated && csm.card != NULL;
+        uintptr_t place = apart ? csm.vbios_space : csm.rom_end;
+        size_t needs = apart ? csm.card_size : rom->size;
 
         int bus = pci_plan_guest_bus(rom->address.segment, rom->address.bus);
         if (bus < 0) {
@@ -325,18 +383,24 @@ static void next_rom(struct vcpu *v) {
                 ", which the guest does not have\n",
                 HANDOFF_PCI_ADDRESS_ARGS(rom->address)
             );
+            if (apart) {
+                csm.card = NULL;
+            }
             continue;
         }
-        if (csm.rom_end > rom_max || rom->size > rom_max - csm.rom_end) {
+        if (csm.rom_end > rom_max || needs > rom_max - csm.rom_end) {
             printf(
-                "No room for the option ROM of %02x:%02x.%x, %u bytes at %#llx\n",
-                rom->address.bus, rom->address.devfn >> 3, rom->address.devfn & 7, rom->size,
+                "No room for the option ROM of %02x:%02x.%x, %zu bytes at %#llx\n",
+                rom->address.bus, rom->address.devfn >> 3, rom->address.devfn & 7, needs,
                 (unsigned long long)csm.rom_end
             );
+            if (apart) {
+                csm.card = NULL;
+            }
             continue;
         }
 
-        memcpy(layout_low(csm.rom_end), (const void *)(uintptr_t)rom->image, rom->size);
+        memcpy(layout_low(place), (const void *)(uintptr_t)rom->image, rom->size);
         uintptr_t run_at = emulated ? (uintptr_t)vgabios_segment() << 4 : csm.rom_end;
         struct csm_oprom_params params = {
             .compat16 = csm.compat16,
@@ -377,7 +441,11 @@ void csm_boot_returned(struct vcpu *v) {
             // was.
             size_t size = *(uint8_t *)layout_low(csm.rom_at + 2) * (uint32_t)512;
             printf("Option ROM done, status %#x, %zu bytes kept\n", status, size);
-            csm.rom_end = align_up(csm.rom_at + size, OPTION_ROM_ALIGN);
+            if (csm.card != NULL && csm.rom_at == csm.vbios_space) {
+                csm.rom_end = align_up(csm.card_at + csm.card_size, OPTION_ROM_ALIGN);
+            } else {
+                csm.rom_end = align_up(csm.rom_at + size, OPTION_ROM_ALIGN);
+            }
             csm.roms_done++;
             next_rom(v);
             break;
@@ -390,10 +458,33 @@ void csm_boot_returned(struct vcpu *v) {
         }
         case STAGE_PREPARE_TO_BOOT: {
             printf("Legacy BIOS ready to boot, status %#x\n", status);
+            // Only now, as the CSM16 clears the option ROM area above the ROMs
+            // it ran as it gets ready to boot, which is all of it where none
+            // came after the image.
+            if (csm.card != NULL) {
+                memcpy(layout_low(csm.card_at), csm.card, csm.card_size);
+            }
             free_uma_absent();
             lock_roms();
             csm.stage = STAGE_BOOT;
             csm_call(v, CSM_COMPAT16_BOOT, 0);
+            break;
+        }
+        case STAGE_VBIOS_SPACE: {
+            uintptr_t space = ((uintptr_t)vcpu_seg_selector(v, VCPU_SEG_DS) << 4)
+                            + (uint16_t)v->gprs.rbx;
+            size_t size = page_up(VGABIOS_ROM_SIZE);
+            if (status == 0 && space % PAGE_SIZE == 0 && space >= ROM_AREA_BASE
+             && space <= BIOS_BASE - size) {
+                csm.vbios_space = space;
+            } else {
+                printf(
+                    "The CSM16 gives the emulated VGA's video BIOS no space of its own, "
+                    "status %#x\n",
+                    status
+                );
+            }
+            next_rom(v);
             break;
         }
         case STAGE_BOOT: {

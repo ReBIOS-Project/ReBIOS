@@ -177,7 +177,9 @@ adapter, which its own drivers can drive, while the linear framebuffer is in
 PCI memory that no device uses. Where ReBIOS has the image of the card's own
 legacy Video BIOS, it leaves that image as it is at C0000h, where drivers that
 read their card's tables from the Video BIOS find them, as on a BIOS PC, and
-the emulated VGA's Video BIOS runs from a ROM of its own after it. Software
+the emulated VGA's Video BIOS runs from a ROM of its own in the legacy BIOS's
+64 KiB at E0000h, so that the other cards' option ROMs follow the image as on
+that PC (or after the image, where the legacy BIOS has no room). Software
 that runs the card's own code from there, such as `vbetool post`, which calls
 its entry point, or a VBE 3.0 driver that calls its protected-mode interface,
 runs it on the card behind the emulated VGA, which it can leave without a
