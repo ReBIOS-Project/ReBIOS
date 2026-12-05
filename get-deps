@@ -102,6 +102,9 @@ clone_repo_commit \
     seabios \
     069069ce60e9c790f3d2a7b5493fb46704f6c4df
 
+# Temporary companion SeaBIOS changes until its upstream revision includes them.
+git -C seabios apply ../patches/seabios-atapi-removable.patch
+
 touch .deps-obtained
 
 printf "\nDependencies obtained successfully.\n"
