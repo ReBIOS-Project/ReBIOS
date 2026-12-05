@@ -1,3 +1,50 @@
+2026-12-05  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 0.14.2 ***
+
+    Noteworthy changes compared to the previous release, 0.14.1:
+
+    Bug fixes:
+        - Let the drivers of Intel's LPSS controllers, the I2C, UART, and SPI
+          controllers of laptops, set their remap address again, which ReBIOS
+          held at the controller's address on the host since 0.10.0: the
+          controllers take the addresses of their DMA in that range as their
+          own, so that their DMA to and from their own FIFO went to memory
+          instead, which the IOMMU refused, as a Lenovo IdeaPad D330's log
+          shows of its touch screen's I2C controller.
+        - Fail the OS's calls of the firmware's ACPI methods where the
+          firmware's method fails, as the OS's own interpreter would on the
+          firmware's code, as a Lenovo IdeaPad D330's platform-wide _OSC does
+          on the buffer that Windows passes it: the call returned 0 instead.
+        - Let option ROMs go past E0000h, up to where the legacy BIOS's own
+          allocations begin, as the CSM specification's UmaAddress has it: a
+          Realtek RTL8168's 55 KiB option ROM found no room after a GeForce
+          GTX 1080's Video BIOS image with the VGA emulated (#44).
+        - Where the emulated VGA keeps the card's own Video BIOS image at
+          C0000h, run the emulated VGA's Video BIOS from space of its own in
+          the legacy BIOS's 64 KiB at E0000h, so that the other cards' option
+          ROMs follow the image, as on a PC, rather than its 13 KiB.
+        - Hold a button down in the OS's PS/2 mouse while any USB mouse holds
+          it, as keyboard controllers that merge mice do: moving one mouse let
+          go of a button held on another, which ended a drag.
+        - Take EHCI controllers before their UHCI and OHCI companions, as
+          Linux loads its EHCI driver first: the companions have the ports
+          until then.
+        - Stop logging that a 64-bit BAR is in no place while the OS sizes its
+          upper register alone, as Windows does on a Lenovo IdeaPad D330's
+          xHCI controller.
+
+    Miscellaneous:
+        - Update Tendril to its 0.3.0 release, which, among other changes,
+          starts a controller that fails again up to three times, clears pipes
+          that halt, resets mass storage devices that a transfer error leaves
+          stuck, finds UAS disks' logical units, aborts xHCI commands that
+          time out, gives a dead EHCI controller's ports back to its
+          companions, keeps UHCI's frame timing as the firmware set it,
+          refuses HID report descriptors with bad report IDs, points from one
+          touch at a time, and releases the keys and buttons a device held as
+          it goes; ReBIOS tells it where each controller's registers end.
+
 2026-12-03  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 0.14.1 ***
