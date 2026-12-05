@@ -295,10 +295,17 @@ static void next_rom(struct vcpu *v) {
     const struct handoff *h = core_handoff;
     bool video = vga_emulated() || (h->video.vbios_present && h->video.vbios_trusted);
     size_t rom_count = h->pci_rom_count + (video ? 1 : 0);
-    // SeaBIOS lets option ROMs grow up to where its own data begins.
+    // Option ROMs go up to the start of the CSM16's upper memory area (Intel
+    // CSM Specification 0.98, 3.3.2.1, UmaAddress), which SeaBIOS gives as
+    // where its own low memory zone's allocations begin, the 0xE0000 block's
+    // free part included.
     uint32_t rom_max = csm.compat16->uma_address;
-    if (rom_max == 0 || rom_max > csm.image_base) {
-        rom_max = csm.image_base;
+    if (rom_max <= ROM_AREA_BASE || rom_max > BIOS_BASE) {
+        printf(
+            "The CSM16's upper memory area starts at %#x, so option ROMs end at %#llx\n",
+            rom_max, (unsigned long long)csm.image_base
+        );
+        rom_max = (uint32_t)csm.image_base;
     }
 
     for (; csm.roms_done < rom_count; csm.roms_done++) {
