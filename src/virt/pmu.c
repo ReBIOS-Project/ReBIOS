@@ -19,6 +19,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <virt/pmu.h>
+#include <lib/heap.h>
+#include <sys/cpu.h>
 #include <sys/fixup.h>
 #include <sys/x86.h>
 #include <virt/nsvm.h>
@@ -102,108 +104,120 @@
 #define GLOBAL_STATUS_LBR_FROZEN ((uint64_t)1 << 58)
 #define GLOBAL_STATUS_FROZEN ((uint64_t)1 << 59)
 
-// Intel's: the architectural performance monitoring version, the general
-// counters, those of them that have the legacy MSRs, and the fixed counters,
-// with their widths, and whether IA32_A_PMCi takes their full width. AMD's:
-// whether it has PerfCtrExtCore's counters, and PerfMonV2. gp_count is one
-// past the last general counter, whose bit gp_counters has.
-static unsigned int intel_version;
-static size_t gp_count;
-static uint32_t gp_counters;
-static size_t legacy_count;
-static unsigned int gp_width;
-static size_t fixed_count;
-static unsigned int fixed_width;
-static bool full_width_writes;
-static bool amd_extended;
-static bool amd_global;
+// A processor's counters, as its own CPUID enumerates them, for a hybrid
+// processor's cores have different ones. Intel's: the architectural
+// performance monitoring version, the general counters, those of them that
+// have the legacy MSRs, and the fixed counters, with their widths, and whether
+// IA32_A_PMCi takes their full width. AMD's: whether it has PerfCtrExtCore's
+// counters, and PerfMonV2. gp_count is one past the last general counter,
+// whose bit gp_counters has.
+struct pmu_counters {
+    unsigned int intel_version;
+    size_t gp_count;
+    uint32_t gp_counters;
+    size_t legacy_count;
+    unsigned int gp_width;
+    size_t fixed_count;
+    unsigned int fixed_width;
+    bool full_width_writes;
+    bool amd_extended;
+    bool amd_global;
+};
 
-void pmu_init(void) {
-    if (virt_vmx) {
-        if (cpuid(0, 0).eax < 0xa) {
-            return;
-        }
-        // The guest's event selects and fixed counter control go to the
-        // processor, and tell pmu_programmed() what its counters count.
-        struct cpuid_regs r = cpuid(0xa, 0);
-        intel_version = r.eax & 0xff;
-        legacy_count = (r.eax >> 8) & 0xff;
-        gp_width = (r.eax >> 16) & 0xff;
-        if (intel_version >= 2) {
-            fixed_count = r.edx & 0x1f;
-            fixed_width = (r.edx >> 5) & 0xff;
-        }
-        uint64_t capabilities;
-        full_width_writes = (cpuid(1, 0).ecx & CPUID_1_ECX_PDCM) != 0
-                         && rdmsr_safe(MSR_IA32_PERF_CAPABILITIES, &capabilities)
-                         && (capabilities & PERF_CAPABILITIES_FW_WRITE) != 0;
-        if (legacy_count > FIXED0) {
-            legacy_count = FIXED0;
-        }
-        gp_counters = ((uint32_t)1 << legacy_count) - 1;
-        // The general counters that CPUID.23H.01H enumerates instead, as Linux
-        // 7.3's update_pmu_cap_from_perfmonext() takes them.
-        if (cpuid(0, 0).eax >= 0x23 && (cpuid(7, 1).eax & CPUID_7_1_EAX_ARCH_PERFMON_EXT) != 0
-         && (cpuid(0x23, 0).eax & CPUID_23_EAX_COUNTERS_SUBLEAF) != 0) {
-            gp_counters = cpuid(0x23, 1).eax & (((uint32_t)1 << FIXED0) - 1);
-        }
-        gp_count = gp_counters == 0 ? 0 : 32 - (size_t)__builtin_clz(gp_counters);
-        for (size_t i = 0; i < gp_count; i++) {
-            if ((gp_counters & (uint32_t)1 << i) == 0) {
-                continue;
-            }
-            if (i < legacy_count) {
-                virt_intercept_msr(MSR_IA32_PERFEVTSEL0 + (uint32_t)i, false, true);
-            }
-            if (intel_version >= 6) {
-                virt_intercept_msr(
-                    MSR_IA32_PMC_GP0_CFG_A + PMC_GP_STRIDE * (uint32_t)i, false, true
-                );
-            }
-        }
-        if (fixed_count != 0) {
-            virt_intercept_msr(MSR_IA32_FIXED_CTR_CTRL, false, true);
-        }
+static void intel_counters(struct pmu_counters *c) {
+    if (cpuid(0, 0).eax < 0xa) {
         return;
     }
-    uint32_t extended = cpuid(0x80000000, 0).eax;
-    amd_extended = (cpuid(0x80000001, 0).ecx & CPUID_80000001_ECX_PERF_CTR_EXT_CORE) != 0;
-    amd_global = extended >= 0x80000022
-              && (cpuid(0x80000022, 0).eax & CPUID_80000022_EAX_PERFMON_V2) != 0;
-    gp_count = amd_extended ? AMD_COUNTERS : 4;
-    gp_counters = ((uint32_t)1 << gp_count) - 1;
-    gp_width = AMD_WIDTH;
+    struct cpuid_regs r = cpuid(0xa, 0);
+    c->intel_version = r.eax & 0xff;
+    c->legacy_count = (r.eax >> 8) & 0xff;
+    c->gp_width = (r.eax >> 16) & 0xff;
+    if (c->intel_version >= 2) {
+        c->fixed_count = r.edx & 0x1f;
+        c->fixed_width = (r.edx >> 5) & 0xff;
+    }
+    uint64_t capabilities;
+    c->full_width_writes = (cpuid(1, 0).ecx & CPUID_1_ECX_PDCM) != 0
+                        && rdmsr_safe(MSR_IA32_PERF_CAPABILITIES, &capabilities)
+                        && (capabilities & PERF_CAPABILITIES_FW_WRITE) != 0;
+    if (c->legacy_count > FIXED0) {
+        c->legacy_count = FIXED0;
+    }
+    c->gp_counters = ((uint32_t)1 << c->legacy_count) - 1;
+    // The general counters that CPUID.23H.01H enumerates instead, as Linux
+    // 7.3's update_pmu_cap_from_perfmonext() takes them.
+    if (cpuid(0, 0).eax >= 0x23 && (cpuid(7, 1).eax & CPUID_7_1_EAX_ARCH_PERFMON_EXT) != 0
+     && (cpuid(0x23, 0).eax & CPUID_23_EAX_COUNTERS_SUBLEAF) != 0) {
+        c->gp_counters = cpuid(0x23, 1).eax & (((uint32_t)1 << FIXED0) - 1);
+    }
+    c->gp_count = c->gp_counters == 0 ? 0 : 32 - (size_t)__builtin_clz(c->gp_counters);
+}
+
+void pmu_cpu_init(struct cpu *cpu) {
+    struct pmu_counters *c = kmalloc(sizeof(struct pmu_counters));
+    *c = (struct pmu_counters){ 0 };
+    cpu->pmu = c;
+    if (!virt_vmx) {
+        uint32_t extended = cpuid(0x80000000, 0).eax;
+        c->amd_extended = (cpuid(0x80000001, 0).ecx & CPUID_80000001_ECX_PERF_CTR_EXT_CORE) != 0;
+        c->amd_global = extended >= 0x80000022
+                     && (cpuid(0x80000022, 0).eax & CPUID_80000022_EAX_PERFMON_V2) != 0;
+        c->gp_count = c->amd_extended ? AMD_COUNTERS : 4;
+        c->gp_counters = ((uint32_t)1 << c->gp_count) - 1;
+        c->gp_width = AMD_WIDTH;
+        return;
+    }
+    intel_counters(c);
+    // The guest's event selects and fixed counter control go to the processor,
+    // and tell pmu_programmed() what its counters count. The intercepts are
+    // every processor's: on one without the counter, the write faults as the
+    // processor's own would.
+    for (size_t i = 0; i < c->gp_count; i++) {
+        if ((c->gp_counters & (uint32_t)1 << i) == 0) {
+            continue;
+        }
+        if (i < c->legacy_count) {
+            virt_intercept_msr(MSR_IA32_PERFEVTSEL0 + (uint32_t)i, false, true);
+        }
+        if (c->intel_version >= 6) {
+            virt_intercept_msr(MSR_IA32_PMC_GP0_CFG_A + PMC_GP_STRIDE * (uint32_t)i, false, true);
+        }
+    }
+    if (c->fixed_count != 0) {
+        virt_intercept_msr(MSR_IA32_FIXED_CTR_CTRL, false, true);
+    }
 }
 
 // Intel's general counter i's event select and counter: its legacy MSRs where
 // it has them, else version 6's aliases.
-static uint32_t evtsel_msr(size_t i) {
-    if (i < legacy_count) {
+static uint32_t evtsel_msr(const struct pmu_counters *c, size_t i) {
+    if (i < c->legacy_count) {
         return MSR_IA32_PERFEVTSEL0 + (uint32_t)i;
     }
     return MSR_IA32_PMC_GP0_CFG_A + PMC_GP_STRIDE * (uint32_t)i;
 }
 
-static uint32_t counter_msr(size_t i) {
-    if (i < legacy_count) {
+static uint32_t counter_msr(const struct pmu_counters *c, size_t i) {
+    if (i < c->legacy_count) {
         return MSR_IA32_PMC0 + (uint32_t)i;
     }
     return MSR_IA32_PMC_GP0_CTR + PMC_GP_STRIDE * (uint32_t)i;
 }
 
-bool pmu_programming(uint32_t msr) {
+bool pmu_programming(struct vcpu *v, uint32_t msr) {
+    const struct pmu_counters *c = v->cpu->pmu;
     if (!virt_vmx) {
         return false;
     }
-    if (msr >= MSR_IA32_PERFEVTSEL0 && msr < MSR_IA32_PERFEVTSEL0 + legacy_count) {
-        return (gp_counters >> (msr - MSR_IA32_PERFEVTSEL0) & 1) != 0;
+    if (msr >= MSR_IA32_PERFEVTSEL0 && msr < MSR_IA32_PERFEVTSEL0 + c->legacy_count) {
+        return (c->gp_counters >> (msr - MSR_IA32_PERFEVTSEL0) & 1) != 0;
     }
     uint32_t alias = msr - MSR_IA32_PMC_GP0_CFG_A;
-    if (intel_version >= 6 && msr >= MSR_IA32_PMC_GP0_CFG_A && alias % PMC_GP_STRIDE == 0
-     && alias / PMC_GP_STRIDE < gp_count) {
-        return (gp_counters >> (alias / PMC_GP_STRIDE) & 1) != 0;
+    if (c->intel_version >= 6 && msr >= MSR_IA32_PMC_GP0_CFG_A && alias % PMC_GP_STRIDE == 0
+     && alias / PMC_GP_STRIDE < c->gp_count) {
+        return (c->gp_counters >> (alias / PMC_GP_STRIDE) & 1) != 0;
     }
-    return fixed_count != 0 && msr == MSR_IA32_FIXED_CTR_CTRL;
+    return c->fixed_count != 0 && msr == MSR_IA32_FIXED_CTR_CTRL;
 }
 
 // The architectural event an event select counts, as event select | unit mask
@@ -216,15 +230,16 @@ static uint64_t event_of(uint64_t evtsel) {
 }
 
 void pmu_programmed(struct vcpu *v) {
+    const struct pmu_counters *c = v->cpu->pmu;
     v->pmu_instructions = 0;
     v->pmu_branches = 0;
-    for (size_t i = 0; i < gp_count; i++) {
-        if ((gp_counters & (uint32_t)1 << i) == 0) {
+    for (size_t i = 0; i < c->gp_count; i++) {
+        if ((c->gp_counters & (uint32_t)1 << i) == 0) {
             continue;
         }
         uint64_t evtsel = v->amd_perf_evt_sel[i];
         if (virt_vmx) {
-            evtsel = rdmsr(evtsel_msr(i));
+            evtsel = rdmsr(evtsel_msr(c, i));
         }
         if ((evtsel & EVTSEL_EN) == 0) {
             continue;
@@ -236,7 +251,7 @@ void pmu_programmed(struct vcpu *v) {
             v->pmu_branches |= (uint32_t)1 << i;
         }
     }
-    if (fixed_count != 0 && (rdmsr(MSR_IA32_FIXED_CTR_CTRL) & (FIXED_OS | FIXED_USR)) != 0) {
+    if (c->fixed_count != 0 && (rdmsr(MSR_IA32_FIXED_CTR_CTRL) & (FIXED_OS | FIXED_USR)) != 0) {
         v->pmu_instructions |= (uint32_t)1 << FIXED0;
     }
 }
@@ -291,18 +306,20 @@ static uint64_t intel_count(
     uint64_t branches,
     bool *interrupt
 ) {
+    const struct pmu_counters *c = v->cpu->pmu;
     uint64_t global = UINT64_MAX;
-    if (intel_version >= 2) {
+    if (c->intel_version >= 2) {
         global = vmx_read(VMCS_GUEST_PERF_GLOBAL_CTRL);
         if (global == 0) {
             return 0;
         }
     }
-    if (intel_version >= 4 && (rdmsr(MSR_IA32_PERF_GLOBAL_STATUS) & GLOBAL_STATUS_FROZEN) != 0) {
+    if (c->intel_version >= 4
+     && (rdmsr(MSR_IA32_PERF_GLOBAL_STATUS) & GLOBAL_STATUS_FROZEN) != 0) {
         return 0;
     }
     unsigned int cpl = vcpu_cpl(v);
-    bool shown = intel_version >= 4;
+    bool shown = c->intel_version >= 4;
     uint64_t status = 0;
     uint32_t fixed0 = (uint32_t)1 << FIXED0;
     if (instructions != 0 && (v->pmu_instructions & fixed0) != 0
@@ -311,14 +328,14 @@ static uint64_t intel_count(
         if ((control & (cpl == 0 ? FIXED_OS : FIXED_USR)) != 0) {
             bool overflow;
             uint64_t value = rdmsr(MSR_IA32_FIXED_CTR0);
-            wrmsr(MSR_IA32_FIXED_CTR0, sum(value, instructions, fixed_width, shown, &overflow));
+            wrmsr(MSR_IA32_FIXED_CTR0, sum(value, instructions, c->fixed_width, shown, &overflow));
             if (overflow) {
                 status |= (uint64_t)1 << 32;
                 *interrupt |= (control & FIXED_PMI) != 0;
             }
         }
     }
-    for (size_t i = 0; i < gp_count; i++) {
+    for (size_t i = 0; i < c->gp_count; i++) {
         uint32_t bit = (uint32_t)1 << i;
         uint64_t n = (v->pmu_instructions & bit) != 0 ? instructions : 0;
         if ((v->pmu_branches & bit) != 0) {
@@ -327,21 +344,21 @@ static uint64_t intel_count(
         if (n == 0 || (global & ((uint64_t)1 << i)) == 0) {
             continue;
         }
-        uint64_t evtsel = rdmsr(evtsel_msr(i));
+        uint64_t evtsel = rdmsr(evtsel_msr(c, i));
         if (!counts_at(evtsel, cpl)) {
             continue;
         }
         bool overflow;
-        uint64_t value = sum(rdmsr(counter_msr(i)), n, gp_width, shown, &overflow);
+        uint64_t value = sum(rdmsr(counter_msr(c, i)), n, c->gp_width, shown, &overflow);
         // IA32_PMCi takes bits 31:0 sign-extended, which hold the value where
         // its upper bits all equal bit 31 (SDM 325462-093 Vol. 3B, 22.2.8);
         // version 6's alias, the whole value (22.2.6.1).
         uint64_t upper = value >> 31;
-        if (i >= legacy_count) {
-            wrmsr(counter_msr(i), value);
-        } else if (full_width_writes) {
+        if (i >= c->legacy_count) {
+            wrmsr(counter_msr(c, i), value);
+        } else if (c->full_width_writes) {
             wrmsr(MSR_IA32_A_PMC0 + (uint32_t)i, value);
-        } else if (upper == 0 || upper == width_mask(gp_width) >> 31) {
+        } else if (upper == 0 || upper == width_mask(c->gp_width) >> 31) {
             wrmsr(MSR_IA32_PMC0 + (uint32_t)i, value);
         } else {
             continue;
@@ -364,14 +381,15 @@ static uint64_t amd_count(
     uint64_t branches,
     bool *interrupt
 ) {
-    uint64_t global = amd_global ? rdmsr(MSR_AMD_PERF_GLOBAL_CTL) : UINT64_MAX;
+    const struct pmu_counters *c = v->cpu->pmu;
+    uint64_t global = c->amd_global ? rdmsr(MSR_AMD_PERF_GLOBAL_CTL) : UINT64_MAX;
     if (global == 0
-     || (amd_global && (rdmsr(MSR_AMD_PERF_GLOBAL_STATUS) & GLOBAL_STATUS_FROZEN) != 0)) {
+     || (c->amd_global && (rdmsr(MSR_AMD_PERF_GLOBAL_STATUS) & GLOBAL_STATUS_FROZEN) != 0)) {
         return 0;
     }
     unsigned int cpl = vcpu_cpl(v);
     uint64_t status = 0;
-    for (size_t i = 0; i < gp_count; i++) {
+    for (size_t i = 0; i < c->gp_count; i++) {
         uint32_t bit = (uint32_t)1 << i;
         uint64_t n = (v->pmu_instructions & bit) != 0 ? instructions : 0;
         if ((v->pmu_branches & bit) != 0) {
@@ -383,11 +401,11 @@ static uint64_t amd_count(
             continue;
         }
         uint32_t counter = MSR_AMD_PERF_CTR0 + (uint32_t)i;
-        if (amd_extended) {
+        if (c->amd_extended) {
             counter = MSR_AMD_PERF_CTR_EXT0 + 2 * (uint32_t)i;
         }
         bool overflow;
-        wrmsr(counter, sum(rdmsr(counter), n, gp_width, true, &overflow));
+        wrmsr(counter, sum(rdmsr(counter), n, c->gp_width, true, &overflow));
         if (overflow) {
             status |= (uint64_t)1 << i;
             *interrupt |= (evtsel & EVTSEL_INT) != 0;
@@ -410,7 +428,7 @@ void pmu_retired(struct vcpu *v, uint64_t instructions, uint64_t branches) {
         status_set = MSR_IA32_PERF_GLOBAL_STATUS_SET;
     } else {
         status = amd_count(v, instructions, branches, &interrupt);
-        status_set = amd_global ? MSR_AMD_PERF_GLOBAL_STATUS_SET : 0;
+        status_set = v->cpu->pmu->amd_global ? MSR_AMD_PERF_GLOBAL_STATUS_SET : 0;
     }
     if (status == 0) {
         return;

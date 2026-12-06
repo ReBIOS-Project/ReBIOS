@@ -991,7 +991,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
         }
         return true;
     }
-    if (pmu_programming(msr)) {
+    if (pmu_programming(v, msr)) {
         *fault = !wrmsr_safe(msr, value);
         if (!*fault) {
             pmu_programmed(v);

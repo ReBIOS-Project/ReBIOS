@@ -38,6 +38,7 @@
 #include <sys/mm.h>
 #include <sys/simd.h>
 #include <sys/x86.h>
+#include <virt/pmu.h>
 #include <virt/sleep.h>
 #include <virt/vcpu.h>
 #include <virt/vga.h>
@@ -129,6 +130,7 @@ static void ap_main(struct cpu *cpu) {
     lapic_host_init(VLAPIC_SPURIOUS_VECTOR, VLAPIC_TIMER_VECTOR);
     virt_cpu_init();
     simd_cpu_init(cpu);
+    pmu_cpu_init(cpu);
     vga_cpu_init();
     struct vcpu *v = vcpu_create(cpu);
     atomic_store_explicit(&cpu->ready, true, memory_order_release);

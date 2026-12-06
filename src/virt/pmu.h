@@ -22,11 +22,14 @@
 #include <stdint.h>
 #include <virt/vcpu.h>
 
-// Finds the processor's performance counters, and on Intel's has the guest's
-// writes of what they count go through pmu_programmed().
-void pmu_init(void);
-// Whether an MSR is one whose writes pmu_programmed() follows.
-bool pmu_programming(uint32_t msr);
+struct cpu;
+
+// On a processor, finds its own performance counters, and on Intel's has the
+// guest's writes of what they count go through pmu_programmed().
+void pmu_cpu_init(struct cpu *cpu);
+// Whether an MSR is one whose writes pmu_programmed() follows on the vCPU's
+// processor.
+bool pmu_programming(struct vcpu *v, uint32_t msr);
 // Works out which of the vCPU's counters count retired instructions and
 // retired branch instructions, as the guest has programmed them.
 void pmu_programmed(struct vcpu *v);
