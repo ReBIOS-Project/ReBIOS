@@ -32,6 +32,7 @@
 #include <lib/spinlock.h>
 #include <lib/util.h>
 #include <memory.h>
+#include <sys/cpu.h>
 #include <sys/mm.h>
 #include <sys/x86.h>
 #include <virt/gpt.h>
@@ -2610,6 +2611,40 @@ static void vga_path_mark(void) {
     }
 }
 
+// Where the processor's physical addresses end (SDM 325462-093 Vol. 3A,
+// 5.1.4).
+static uint64_t address_end(void) {
+    uint32_t extended = cpuid(0x80000000, 0).eax;
+    unsigned int bits = extended >= 0x80000008 ? cpuid(0x80000008, 0).eax & 0xff : 36;
+    return (uint64_t)1 << bits;
+}
+
+void pci_virt_cpu_init(const struct cpu *cpu) {
+    uint64_t end = address_end();
+    uint64_t guest_end = layout_high_ram_end();
+    const struct pci_plan *plan = pci_plan();
+    for (size_t r = 0; plan != NULL && r < plan->root_count; r++) {
+        const struct pci_plan_root *root = &plan->roots[r];
+        const struct pci_plan_range *ranges[] = { &root->low, &root->pref, &root->high };
+        for (size_t i = 0; i < ARRAY_COUNT(ranges); i++) {
+            if (ranges[i]->end > guest_end) {
+                guest_end = ranges[i]->end;
+            }
+        }
+    }
+    if (guest_end > end) {
+        panic(
+            "The processor with APIC ID %#x cannot run the guest: its physical addresses end at "
+            "%#llx, below the guest's memory, which ends at %#llx\n",
+            cpu->apic_id, (unsigned long long)end, (unsigned long long)guest_end
+        );
+    }
+    // The guest's BARs move only where every processor reaches them.
+    if (end < virt.address_limit) {
+        virt.address_limit = end;
+    }
+}
+
 void pci_virt_init(void) {
     const struct pci_enum_topology *t = pci_enum_topology();
     const struct pci_plan *plan = pci_plan();
@@ -2618,9 +2653,7 @@ void pci_virt_init(void) {
     }
     virt.on = true;
     pci_port_init();
-    uint32_t extended = cpuid(0x80000000, 0).eax;
-    unsigned int bits = extended >= 0x80000008 ? cpuid(0x80000008, 0).eax & 0xff : 36;
-    virt.address_limit = (uint64_t)1 << bits;
+    virt.address_limit = address_end();
 
     for (size_t i = 0; i < SHARED_PAGES; i++) {
         shared_pages[i].region = -1;

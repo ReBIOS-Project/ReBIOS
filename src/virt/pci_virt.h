@@ -24,11 +24,17 @@
 #include <hw/pci_cfg.h>
 #include <virt/mmio.h>
 
+struct cpu;
+
 // Takes the guest's configuration space accesses over, through ports CF8h and
 // CFCh and through the configuration space window where the plan puts it,
 // gives the guest the plan's buses, ports, BARs, and bridge windows, the BARs
 // mapped onto the host's. Needs layout_init().
 void pci_virt_init(void);
+// Refuses a processor started after the boot processor that does not reach all
+// of the guest's memory, as laid out by the boot processor's, and keeps the
+// guest's BARs to what every processor reaches.
+void pci_virt_cpu_init(const struct cpu *cpu);
 
 // Registers of a function that another module keeps: read gives the dword at
 // the aligned reg, write merges the bytes of value under mask into it, and

@@ -42,6 +42,7 @@
 #include <virt/mwait.h>
 #include <virt/nsvm.h>
 #include <virt/nvmx.h>
+#include <virt/pci_virt.h>
 #include <virt/pmu.h>
 #include <virt/sleep.h>
 #include <virt/vcpu.h>
@@ -151,6 +152,7 @@ static void ap_main(struct cpu *cpu) {
     nvmx_cpu_init(cpu);
     nsvm_cpu_init(cpu);
     vlapic_cpu_init(cpu);
+    pci_virt_cpu_init(cpu);
     pmu_cpu_init(cpu);
     vga_cpu_init();
     struct vcpu *v = vcpu_create(cpu);
