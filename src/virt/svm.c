@@ -150,6 +150,38 @@ static const struct {
     (CLEAN_I | CLEAN_IOPM | CLEAN_ASID | CLEAN_NP | CLEAN_CRX | CLEAN_DRX | CLEAN_DT | CLEAN_SEG \
    | CLEAN_LBR | CLEAN_AVIC)
 
+// The ranges as the words of the VMCB they take, each with the bytes of it
+// that one group's range takes and the group's bit, which every exit compares
+// and copies.
+#define CLEAN_WORDS_MAX 64
+
+static struct {
+    uint16_t word;
+    uint32_t bit;
+    uint64_t bytes;
+} clean_words[CLEAN_WORDS_MAX];
+static size_t clean_word_count;
+
+static void clean_words_init(void) {
+    for (size_t i = 0; i < ARRAY_COUNT(clean_ranges); i++) {
+        size_t end = (size_t)clean_ranges[i].offset + clean_ranges[i].size;
+        for (size_t at = clean_ranges[i].offset; at < end; at++) {
+            size_t n = clean_word_count;
+            if (n == 0 || clean_words[n - 1].word != at / 8
+             || clean_words[n - 1].bit != clean_ranges[i].bit) {
+                if (n == CLEAN_WORDS_MAX) {
+                    panic("The VMCB's clean ranges take over %d words\n", CLEAN_WORDS_MAX);
+                }
+                clean_words[n].word = (uint16_t)(at / 8);
+                clean_words[n].bit = clean_ranges[i].bit;
+                clean_words[n].bytes = 0;
+                clean_word_count = ++n;
+            }
+            clean_words[n - 1].bytes |= (uint64_t)0xff << (at % 8 * 8);
+        }
+    }
+}
+
 // Erratum 383 (Revision Guide for AMD Family 10h Processors 41322 rev. 3.92):
 // page size changes under nested paging can leave duplicate TLB entries, which
 // machine-check. The guide has hypervisors set MSRC001_1022 bit 47 and catch
@@ -248,6 +280,9 @@ bool svm_supported(void) {
     svm_nrips = (features & SVM_FEATURE_NRIPS) != 0;
     svm_flush_by_asid = (features & SVM_FEATURE_FLUSH_BY_ASID) != 0;
     vmcb_clean_bits = (features & SVM_FEATURE_VMCB_CLEAN) != 0;
+    if (vmcb_clean_bits && clean_word_count == 0) {
+        clean_words_init();
+    }
     svm_tlbictl = (features & SVM_FEATURE_TLBICTL) != 0;
     svm_idle_hlt = (features & SVM_FEATURE_IDLE_HLT) != 0;
     struct cpuid_regs sizes = cpuid(0x80000008, 0);
@@ -1078,28 +1113,6 @@ static void svm_handle_exit(struct vcpu *v) {
     }
 }
 
-// Whether a range of the VMCB differs from its copy. Ranges of whole words go
-// a word at a time, as every exit compares them all, and memcmp() goes a byte
-// at a time.
-static bool range_changed(const uint8_t *now, const uint8_t *seen, size_t at, size_t size) {
-    if (size % 8 == 0 && at % 8 == 0) {
-        const uint64_t *now_words = (const uint64_t *)(now + at);
-        const uint64_t *seen_words = (const uint64_t *)(seen + at);
-        for (size_t i = 0; i < size / 8; i++) {
-            if (now_words[i] != seen_words[i]) {
-                return true;
-            }
-        }
-        return false;
-    }
-    for (size_t i = 0; i < size; i++) {
-        if (now[at + i] != seen[at + i]) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // The groups the hypervisor did not change since the last exit, which the
 // processor may then keep from it; none before the first.
 static void clean_before_entry(struct vcpu *v) {
@@ -1108,17 +1121,18 @@ static void clean_before_entry(struct vcpu *v) {
         c->vmcb_clean = 0;
         return;
     }
-    const uint8_t *now = (const uint8_t *)v->vmcb;
-    uint32_t clean = CLEAN_TRACKED;
-    for (size_t i = 0; i < ARRAY_COUNT(clean_ranges); i++) {
-        if (range_changed(now, v->vmcb_seen, clean_ranges[i].offset, clean_ranges[i].size)) {
-            clean &= ~clean_ranges[i].bit;
+    const uint64_t *now = (const uint64_t *)v->vmcb;
+    const uint64_t *seen = (const uint64_t *)v->vmcb_seen;
+    uint32_t changed = 0;
+    for (size_t i = 0; i < clean_word_count; i++) {
+        size_t w = clean_words[i].word;
+        if (((now[w] ^ seen[w]) & clean_words[i].bytes) != 0) {
+            changed |= clean_words[i].bit;
         }
     }
-    c->vmcb_clean = clean;
+    c->vmcb_clean = CLEAN_TRACKED & ~changed;
 }
 
-// Copies the ranges as range_changed() compares them, for the same reason.
 static void clean_after_exit(struct vcpu *v) {
     if (!vmcb_clean_bits) {
         return;
@@ -1126,21 +1140,11 @@ static void clean_after_exit(struct vcpu *v) {
     if (v->vmcb_seen == NULL) {
         v->vmcb_seen = page_alloc(1);
     }
-    const uint8_t *now = (const uint8_t *)v->vmcb;
-    for (size_t i = 0; i < ARRAY_COUNT(clean_ranges); i++) {
-        size_t at = clean_ranges[i].offset;
-        size_t size = clean_ranges[i].size;
-        if (size % 8 == 0 && at % 8 == 0) {
-            const uint64_t *from = (const uint64_t *)(now + at);
-            uint64_t *to = (uint64_t *)(v->vmcb_seen + at);
-            for (size_t j = 0; j < size / 8; j++) {
-                to[j] = from[j];
-            }
-        } else {
-            for (size_t j = 0; j < size; j++) {
-                v->vmcb_seen[at + j] = now[at + j];
-            }
-        }
+    const uint64_t *now = (const uint64_t *)v->vmcb;
+    uint64_t *seen = (uint64_t *)v->vmcb_seen;
+    for (size_t i = 0; i < clean_word_count; i++) {
+        size_t w = clean_words[i].word;
+        seen[w] = now[w];
     }
 }
 
