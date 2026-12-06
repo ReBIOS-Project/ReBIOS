@@ -79,7 +79,7 @@ struct nvmx;
 struct thread;
 struct vlapic;
 struct vmcb;
-struct vmcs_cache;
+struct vmx_vmcs_cache;
 
 struct vcpu {
     // Must come first: the entry stubs address it from the struct's start.
@@ -91,7 +91,7 @@ struct vcpu {
     void *vmcs;
     uintptr_t vmcs_pa;
     bool vmx_launched;
-    struct vmcs_cache *vmcs_cache;
+    struct vmx_vmcs_cache *vmcs_cache;
 
     // SVM.
     struct vmcb *vmcb;

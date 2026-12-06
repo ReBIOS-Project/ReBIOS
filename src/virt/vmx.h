@@ -22,6 +22,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdnoreturn.h>
+#include <sys/cpu.h>
+#include <virt/vcpu.h>
 
 // VMCS field encodings (SDM 325462-093 Vol. 3D, Appendix B).
 #define VMCS_VPID 0x0000
@@ -541,14 +543,14 @@
 
 struct vcpu_segment;
 struct vcpu;
-struct vmcs_cache;
+struct vmx_vmcs_cache;
 
 // A VMCS of the vCPU's but its current one, as the vCPU keeps that.
 struct vmx_vmcs {
     void *vmcs;
     uintptr_t pa;
     bool launched;
-    struct vmcs_cache *cache;
+    struct vmx_vmcs_cache *cache;
 };
 
 // Why VMX cannot serve ReBIOS on this processor, or NULL, with in_setup true
@@ -590,7 +592,86 @@ void vmx_vmcs_swap(struct vcpu *v, struct vmx_vmcs *other);
 // neither's state may be in memory after a sleep.
 void vmx_vmcs_swap_lost(struct vcpu *v, struct vmx_vmcs *other);
 
-uint64_t vmx_read(uint32_t field);
+// Fields by width, type, and index (SDM 325462-093 Vol. 3C, Table 27-22);
+// those ReBIOS uses all have an index below 32.
+#define VMX_CACHE_SLOTS 512
+#define VMX_FIELD_TYPE_HOST 3
+
+// What the VMCS holds, as far as known, and what is still to be written to it:
+// under nested virtualisation every VMREAD and VMWRITE traps, so each field is
+// read at most once an exit, and the writes wait for the entry. The guest
+// state and the exit information are known from the exit on; the controls stay
+// known.
+struct vmx_vmcs_cache {
+    uint64_t values[VMX_CACHE_SLOTS];
+    uint64_t valid[VMX_CACHE_SLOTS / 64];
+    uint64_t dirty[VMX_CACHE_SLOTS / 64];
+};
+
+// The cache that keeps a field, or NULL: the host state is the hypervisor's
+// own, written once, and by the entry stub. Inline, as every exit reads and
+// writes a dozen or so fields, most named by constants, which this then
+// compares at build time.
+static inline struct vmx_vmcs_cache *vmx_cache_for(uint32_t field) {
+    struct vcpu *v = this_cpu()->vcpu;
+    if (v == NULL || (field >> 10 & 3) == VMX_FIELD_TYPE_HOST || (field & 1) != 0
+     || (field >> 1 & 0x1ff) >= 32) {
+        return NULL;
+    }
+    return v->vmcs_cache;
+}
+
+// A field's slot in the cache, by its width, type, and index.
+static inline size_t vmx_cache_slot(uint32_t field) {
+    return (field >> 13 & 3) << 7 | (field >> 10 & 3) << 5 | (field >> 1 & 31);
+}
+
+// A field the cache does not hold: read from the VMCS, and kept where the
+// cache keeps the field.
+uint64_t vmx_read_fill(uint32_t field);
+// A field the cache does not keep, written to the VMCS at once.
+void vmx_write_vmcs(uint32_t field, uint64_t value);
+
+static inline uint64_t vmx_read(uint32_t field) {
+    struct vmx_vmcs_cache *c = vmx_cache_for(field);
+    if (c != NULL) {
+        size_t slot = vmx_cache_slot(field);
+        if ((c->valid[slot / 64] & (uint64_t)1 << (slot % 64)) != 0) {
+            return c->values[slot];
+        }
+    }
+    return vmx_read_fill(field);
+}
+
+static inline void vmx_write(uint32_t field, uint64_t value) {
+    struct vmx_vmcs_cache *c = vmx_cache_for(field);
+    if (c == NULL) {
+        vmx_write_vmcs(field, value);
+        return;
+    }
+    // VMWRITE ignores what does not fit the field.
+    switch (field >> 13 & 3) {
+        case 0: {
+            value &= 0xffff;
+            break;
+        }
+        case 2: {
+            value &= 0xffffffff;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    size_t slot = vmx_cache_slot(field);
+    uint64_t bit = (uint64_t)1 << (slot % 64);
+    if ((c->valid[slot / 64] & bit) != 0 && c->values[slot] == value) {
+        return;
+    }
+    c->values[slot] = value;
+    c->valid[slot / 64] |= bit;
+    c->dirty[slot / 64] |= bit;
+}
 
 bool vmx_ept_huge_pages(void);
 bool vmx_ept_dirty_flags(void);
@@ -666,6 +747,5 @@ void vmx_task_switched(struct vcpu *v, bool nmi);
 void vmx_catch_mf(struct vcpu *v);
 // Ends the guest where the processor cannot go on, as a triple fault does.
 noreturn void vmx_shutdown(const char *why);
-void vmx_write(uint32_t field, uint64_t value);
 
 #endif

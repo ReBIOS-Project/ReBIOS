@@ -111,47 +111,17 @@ static void vmwrite(uint32_t field, uint64_t value) {
     }
 }
 
-// Fields by width, type, and index (SDM 325462-093 Vol. 3C, Table 27-22);
-// those ReBIOS uses all have an index below 32.
-#define CACHE_SLOTS 512
-#define FIELD_TYPE_HOST 3
-
-// What the VMCS holds, as far as known, and what is still to be written to it:
-// under nested virtualisation every VMREAD and VMWRITE traps, so each field is
-// read at most once an exit, and the writes wait for the entry. The guest
-// state and the exit information are known from the exit on; the controls stay
-// known.
-struct vmcs_cache {
-    uint64_t values[CACHE_SLOTS];
-    uint64_t valid[CACHE_SLOTS / 64];
-    uint64_t dirty[CACHE_SLOTS / 64];
-};
-
-// The host state is the hypervisor's own, written once, and by the entry stub.
-static struct vmcs_cache *cache_for(uint32_t field) {
-    struct vcpu *v = this_cpu()->vcpu;
-    if (v == NULL || (field >> 10 & 3) == FIELD_TYPE_HOST || (field & 1) != 0
-     || (field >> 1 & 0x1ff) >= 32) {
-        return NULL;
-    }
-    return v->vmcs_cache;
-}
-
-// A field's slot in the cache, by its width, type, and index, and back.
-static size_t field_slot(uint32_t field) {
-    return (field >> 13 & 3) << 7 | (field >> 10 & 3) << 5 | (field >> 1 & 31);
-}
-
+// A field by its slot in the cache.
 static uint32_t slot_field(size_t slot) {
     return (uint32_t)((slot >> 7 & 3) << 13 | (slot >> 5 & 3) << 10 | (slot & 31) << 1);
 }
 
-uint64_t vmx_read(uint32_t field) {
-    struct vmcs_cache *c = cache_for(field);
+uint64_t vmx_read_fill(uint32_t field) {
+    struct vmx_vmcs_cache *c = vmx_cache_for(field);
     if (c == NULL) {
         return vmread(field);
     }
-    size_t slot = field_slot(field);
+    size_t slot = vmx_cache_slot(field);
     uint64_t bit = (uint64_t)1 << (slot % 64);
     if ((c->valid[slot / 64] & bit) == 0) {
         c->values[slot] = vmread(field);
@@ -160,38 +130,12 @@ uint64_t vmx_read(uint32_t field) {
     return c->values[slot];
 }
 
-void vmx_write(uint32_t field, uint64_t value) {
-    struct vmcs_cache *c = cache_for(field);
-    if (c == NULL) {
-        vmwrite(field, value);
-        return;
-    }
-    // VMWRITE ignores what does not fit the field.
-    switch (field >> 13 & 3) {
-        case 0: {
-            value &= 0xffff;
-            break;
-        }
-        case 2: {
-            value &= 0xffffffff;
-            break;
-        }
-        default: {
-            break;
-        }
-    }
-    size_t slot = field_slot(field);
-    uint64_t bit = (uint64_t)1 << (slot % 64);
-    if ((c->valid[slot / 64] & bit) != 0 && c->values[slot] == value) {
-        return;
-    }
-    c->values[slot] = value;
-    c->valid[slot / 64] |= bit;
-    c->dirty[slot / 64] |= bit;
+void vmx_write_vmcs(uint32_t field, uint64_t value) {
+    vmwrite(field, value);
 }
 
-static void cache_flush(struct vmcs_cache *c) {
-    for (size_t w = 0; w < CACHE_SLOTS / 64; w++) {
+static void cache_flush(struct vmx_vmcs_cache *c) {
+    for (size_t w = 0; w < VMX_CACHE_SLOTS / 64; w++) {
         uint64_t dirty = c->dirty[w];
         c->dirty[w] = 0;
         while (dirty != 0) {
@@ -202,8 +146,8 @@ static void cache_flush(struct vmcs_cache *c) {
     }
 }
 
-static void cache_forget(struct vmcs_cache *c, uint32_t field) {
-    size_t slot = field_slot(field);
+static void cache_forget(struct vmx_vmcs_cache *c, uint32_t field) {
+    size_t slot = vmx_cache_slot(field);
     c->valid[slot / 64] &= ~((uint64_t)1 << (slot % 64));
 }
 
@@ -212,8 +156,8 @@ static void cache_forget(struct vmcs_cache *c, uint32_t field) {
 // half of its first. Of the controls, it clears the injected event's valid bit
 // and may set the IA-32e mode guest entry control (SDM 325462-093 Vol. 3C,
 // 30.2).
-static void cache_exited(struct vmcs_cache *c) {
-    for (size_t w = 0; w < CACHE_SLOTS / 64; w += 2) {
+static void cache_exited(struct vmx_vmcs_cache *c) {
+    for (size_t w = 0; w < VMX_CACHE_SLOTS / 64; w += 2) {
         c->valid[w] &= (uint64_t)0xffffffff;
         c->valid[w + 1] &= ~(uint64_t)0xffffffff;
     }
@@ -675,9 +619,9 @@ static void vmptrld(uintptr_t pa) {
     }
 }
 
-static struct vmcs_cache *cache_alloc(void) {
-    struct vmcs_cache *c = page_alloc(page_count(sizeof(struct vmcs_cache)));
-    memset(c, 0, sizeof(struct vmcs_cache));
+static struct vmx_vmcs_cache *cache_alloc(void) {
+    struct vmx_vmcs_cache *c = page_alloc(page_count(sizeof(struct vmx_vmcs_cache)));
+    memset(c, 0, sizeof(struct vmx_vmcs_cache));
     return c;
 }
 
@@ -689,7 +633,7 @@ void vmx_vmcs_create(struct vcpu *v, struct vmx_vmcs *vmcs) {
 }
 
 void vmx_vmcs_reset(struct vcpu *v, struct vmx_vmcs *vmcs) {
-    memset(vmcs->cache, 0, sizeof(struct vmcs_cache));
+    memset(vmcs->cache, 0, sizeof(struct vmx_vmcs_cache));
     vmcs->launched = false;
     vmclear(vmcs->pa);
     *(uint32_t *)vmcs->vmcs = (uint32_t)vmx_basic & 0x7fffffff;
@@ -756,8 +700,8 @@ void vmx_vmcs_swap_lost(struct vcpu *v, struct vmx_vmcs *other) {
         .launched = false,
         .cache = v->vmcs_cache
     };
-    memset(current.cache, 0, sizeof(struct vmcs_cache));
-    memset(other->cache, 0, sizeof(struct vmcs_cache));
+    memset(current.cache, 0, sizeof(struct vmx_vmcs_cache));
+    memset(other->cache, 0, sizeof(struct vmx_vmcs_cache));
     v->vmcs = other->vmcs;
     v->vmcs_pa = other->pa;
     v->vmx_launched = false;
