@@ -39,17 +39,11 @@
 #define STATE_SSE XCR0_SSE
 #define STATE_AVX (STATE_SSE | XCR0_AVX)
 
-static bool usable[SIMD_LEVELS];
-static bool xsave_on;
-// The size of an XSAVE area for every state component the processor has, or of
-// FXSAVE's.
-static size_t area_size;
-
 static const char *const level_names[SIMD_LEVELS] = {
     "SSE2", "SSSE3", "SSE4.1", "SSE4.2", "AVX", "AVX2"
 };
 
-void simd_init(void) {
+void simd_cpu_init(struct cpu *cpu) {
     uint32_t max_leaf = cpuid(0, 0).eax;
     struct cpuid_regs one = cpuid(1, 0);
     struct cpuid_regs seven = { 0 };
@@ -57,14 +51,15 @@ void simd_init(void) {
         seven = cpuid(7, 0);
     }
     uint64_t components = 0;
-    xsave_on = (read_cr4() & CR4_OSXSAVE) != 0;
+    bool xsave_on = (read_cr4() & CR4_OSXSAVE) != 0;
+    // An XSAVE area for every state component the processor has, or FXSAVE's.
+    size_t area_size = FXSAVE_SIZE;
     if (xsave_on) {
         struct cpuid_regs state = cpuid(0xd, 0);
         components = state.eax | (uint64_t)state.edx << 32;
         area_size = state.ecx;
-    } else {
-        area_size = FXSAVE_SIZE;
     }
+    bool usable[SIMD_LEVELS];
     usable[SIMD_SSE2] = true;
     usable[SIMD_SSSE3] = (one.ecx & CPUID1_SSSE3) != 0;
     usable[SIMD_SSE4_1] = usable[SIMD_SSSE3] && (one.ecx & CPUID1_SSE4_1) != 0;
@@ -72,14 +67,17 @@ void simd_init(void) {
     usable[SIMD_AVX] = usable[SIMD_SSE4_2] && (one.ecx & CPUID1_AVX) != 0 && xsave_on
                     && (components & STATE_AVX) == STATE_AVX;
     usable[SIMD_AVX2] = usable[SIMD_AVX] && (seven.ebx & CPUID7_EBX_AVX2) != 0;
-}
-
-void simd_cpu_init(struct cpu *cpu) {
+    cpu->simd_levels = 0;
+    for (size_t level = 0; level < SIMD_LEVELS; level++) {
+        if (usable[level]) {
+            cpu->simd_levels |= (uint8_t)(1 << level);
+        }
+    }
     cpu->simd_area = page_alloc(page_count(area_size));
 }
 
 bool simd_usable(size_t level) {
-    return level < SIMD_LEVELS && usable[level];
+    return level < SIMD_LEVELS && (this_cpu()->simd_levels >> level & 1) != 0;
 }
 
 const char *simd_level_name(size_t level) {

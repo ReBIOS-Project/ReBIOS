@@ -33,11 +33,10 @@
 
 struct cpu;
 
-// On the boot processor, before simd_cpu_init(): which levels the processors
-// have.
-void simd_init(void);
-// On each processor, its control registers set.
+// On each processor, its control registers set: which levels it has, read on
+// it, as a hybrid processor's cores may differ.
 void simd_cpu_init(struct cpu *cpu);
+// Whether the processor it runs on has a level.
 bool simd_usable(size_t level);
 const char *simd_level_name(size_t level);
 

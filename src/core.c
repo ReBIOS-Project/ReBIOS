@@ -102,7 +102,6 @@ static void bsp_main(void *arg) {
     cpu_tables_load(cpu, virt_vmx);
     io_init();
     virt_cpu_init();
-    simd_init();
     simd_cpu_init(cpu);
     msr_init();
     pmu_cpu_init(cpu);
