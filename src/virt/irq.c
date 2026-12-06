@@ -815,6 +815,7 @@ static void slot_release(struct irq_slot *s) {
     if (s->remapped) {
         remap_free(s->requester, s->remap, s->count);
         s->remapped = false;
+        s->rte_set = false;
     }
     for (size_t i = 0; i < s->count; i++) {
         atomic_store_explicit(
@@ -877,6 +878,7 @@ bool irq_slot_place(struct irq_slot *s, struct cpu *cpu, size_t count) {
         s->count = (uint8_t)count;
         s->remapped = remap >= 0;
         s->remap = (uint16_t)remap;
+        s->rte_set = false;
         for (size_t i = 0; i < count; i++) {
             atomic_store_explicit(&slot_table[where->index][vector + i], s, memory_order_release);
         }
@@ -901,6 +903,7 @@ bool irq_slot_fixed(struct irq_slot *s, struct cpu *cpu, uint8_t vector) {
     s->count = 1;
     s->remapped = remap >= 0;
     s->remap = (uint16_t)remap;
+    s->rte_set = false;
     spinlock_release(&slot_lock);
     return ok;
 }
@@ -935,7 +938,11 @@ void irq_slot_route(struct irq_slot *s, const struct remap_target *target, uint8
 
 uint64_t irq_slot_rte(struct irq_slot *s, bool level, bool active_low) {
     if (s->remapped) {
-        remap_set(s->requester, s->remap, s->cpu->apic_id, s->vector, level);
+        if (!s->rte_set || s->rte_level != level) {
+            remap_set(s->requester, s->remap, s->cpu->apic_id, s->vector, level);
+            s->rte_set = true;
+            s->rte_level = level;
+        }
         return remap_rte(s->requester, s->remap, s->vector, level, active_low);
     }
     return s->vector | (uint64_t)s->cpu->apic_id << IOAPIC_RTE_DEST_SHIFT

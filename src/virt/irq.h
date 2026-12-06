@@ -119,6 +119,10 @@ struct irq_slot {
     bool remapped;
     uint16_t remap;
     int32_t requester;
+    // Whether irq_slot_rte() set the remapping entry since it was allocated,
+    // and for which trigger mode, as each rerouting asks for it again.
+    bool rte_set;
+    bool rte_level;
     // Called on the processor that took one of the vectors, before its EOI,
     // with the vector's index in the block.
     void (*taken)(void *ctx, size_t index);
