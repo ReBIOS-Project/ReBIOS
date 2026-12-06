@@ -1078,6 +1078,28 @@ static void svm_handle_exit(struct vcpu *v) {
     }
 }
 
+// Whether a range of the VMCB differs from its copy. Ranges of whole words go
+// a word at a time, as every exit compares them all, and memcmp() goes a byte
+// at a time.
+static bool range_changed(const uint8_t *now, const uint8_t *seen, size_t at, size_t size) {
+    if (size % 8 == 0 && at % 8 == 0) {
+        const uint64_t *now_words = (const uint64_t *)(now + at);
+        const uint64_t *seen_words = (const uint64_t *)(seen + at);
+        for (size_t i = 0; i < size / 8; i++) {
+            if (now_words[i] != seen_words[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    for (size_t i = 0; i < size; i++) {
+        if (now[at + i] != seen[at + i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The groups the hypervisor did not change since the last exit, which the
 // processor may then keep from it; none before the first.
 static void clean_before_entry(struct vcpu *v) {
@@ -1089,14 +1111,14 @@ static void clean_before_entry(struct vcpu *v) {
     const uint8_t *now = (const uint8_t *)v->vmcb;
     uint32_t clean = CLEAN_TRACKED;
     for (size_t i = 0; i < ARRAY_COUNT(clean_ranges); i++) {
-        uint16_t at = clean_ranges[i].offset;
-        if (memcmp(now + at, v->vmcb_seen + at, clean_ranges[i].size) != 0) {
+        if (range_changed(now, v->vmcb_seen, clean_ranges[i].offset, clean_ranges[i].size)) {
             clean &= ~clean_ranges[i].bit;
         }
     }
     c->vmcb_clean = clean;
 }
 
+// Copies the ranges as range_changed() compares them, for the same reason.
 static void clean_after_exit(struct vcpu *v) {
     if (!vmcb_clean_bits) {
         return;
@@ -1106,8 +1128,19 @@ static void clean_after_exit(struct vcpu *v) {
     }
     const uint8_t *now = (const uint8_t *)v->vmcb;
     for (size_t i = 0; i < ARRAY_COUNT(clean_ranges); i++) {
-        uint16_t at = clean_ranges[i].offset;
-        memcpy(v->vmcb_seen + at, now + at, clean_ranges[i].size);
+        size_t at = clean_ranges[i].offset;
+        size_t size = clean_ranges[i].size;
+        if (size % 8 == 0 && at % 8 == 0) {
+            const uint64_t *from = (const uint64_t *)(now + at);
+            uint64_t *to = (uint64_t *)(v->vmcb_seen + at);
+            for (size_t j = 0; j < size / 8; j++) {
+                to[j] = from[j];
+            }
+        } else {
+            for (size_t j = 0; j < size; j++) {
+                v->vmcb_seen[at + j] = now[at + j];
+            }
+        }
     }
 }
 
