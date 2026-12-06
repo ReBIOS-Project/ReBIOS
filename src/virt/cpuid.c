@@ -19,7 +19,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <virt/cpuid.h>
+#include <lib/heap.h>
 #include <lib/util.h>
+#include <sys/cpu.h>
 #include <sys/x86.h>
 #include <virt/msr.h>
 #include <virt/nsvm.h>
@@ -413,18 +415,26 @@ static const struct last_subleaf amd_last_subleaves[] = {
 #define XSAVE_PT 8
 #define XSAVE_LBR 15
 
-// The processor's last leaves, the guest's, and the XSAVE state the guest may
-// have, with the size of the standard format's area holding all of its user
-// components.
-static uint32_t processor_last_basic;
-static uint32_t processor_last_extended;
-static uint32_t last_basic;
-static uint32_t last_extended;
-static bool xsaves;
-static uint64_t xcr0_allowed;
-static uint64_t xss_allowed;
-static size_t xsave_size;
-static uint64_t cr4_allowed;
+// A processor's last leaves, the guest's, and the XSAVE state and CR4 bits the
+// guest may have, with the size of the standard format's area holding all of
+// its user components: each processor's own, as a hybrid processor's cores may
+// differ.
+struct cpuid_caps {
+    uint32_t processor_last_basic;
+    uint32_t processor_last_extended;
+    uint32_t last_basic;
+    uint32_t last_extended;
+    bool xsaves;
+    uint64_t xcr0_allowed;
+    uint64_t xss_allowed;
+    size_t xsave_size;
+    uint64_t cr4_allowed;
+};
+
+// The processor's own, which is the vCPU's own on the processor it runs on.
+static const struct cpuid_caps *cc(void) {
+    return this_cpu()->cpuid;
+}
 
 // The CR4 bits of features, each by the CPUID bit that shows it: leaf 1, 7, or
 // 7.1, register EAX to EDX, and bit (SDM 325462-093 Vol. 3A, 2.5; APM 24593
@@ -482,9 +492,10 @@ static const struct leaf_bits *find(uint32_t leaf, uint32_t subleaf) {
 }
 
 static struct cpuid_regs masked(uint32_t leaf, uint32_t subleaf) {
+    const struct cpuid_caps *caps = cc();
     const struct leaf_bits *bits = find(leaf, subleaf);
-    if (bits == NULL
-     || (leaf < 0x80000000 ? leaf > processor_last_basic : leaf > processor_last_extended)) {
+    uint32_t last = leaf < 0x80000000 ? caps->processor_last_basic : caps->processor_last_extended;
+    if (bits == NULL || leaf > last) {
         return (struct cpuid_regs){ 0 };
     }
     struct cpuid_regs r = cpuid(leaf, subleaf);
@@ -539,36 +550,36 @@ static bool arch_lbr(void) {
     return virt_vmx && vmx_lbr_switched();
 }
 
-void cpuid_init(void) {
-    processor_last_basic = cpuid(0, 0).eax;
-    processor_last_extended = cpuid(0x80000000, 0).eax;
-    last_basic = min32(processor_last_basic, virt_vmx ? INTEL_LAST_BASIC : AMD_LAST_BASIC);
-    last_extended = min32(
-        processor_last_extended, virt_vmx ? INTEL_LAST_EXTENDED : AMD_LAST_EXTENDED
+static void caps_read(struct cpuid_caps *c) {
+    c->processor_last_basic = cpuid(0, 0).eax;
+    c->processor_last_extended = cpuid(0x80000000, 0).eax;
+    c->last_basic = min32(c->processor_last_basic, virt_vmx ? INTEL_LAST_BASIC : AMD_LAST_BASIC);
+    c->last_extended = min32(
+        c->processor_last_extended, virt_vmx ? INTEL_LAST_EXTENDED : AMD_LAST_EXTENDED
     );
 
     struct cpuid_regs user = masked(0xd, 0);
     struct cpuid_regs supervisor = masked(0xd, 1);
-    xcr0_allowed = user.eax | (uint64_t)user.edx << 32;
+    c->xcr0_allowed = user.eax | (uint64_t)user.edx << 32;
     if (!mpx()) {
-        xcr0_allowed &= ~(uint64_t)XSAVE_MPX;
+        c->xcr0_allowed &= ~(uint64_t)XSAVE_MPX;
     }
-    xsaves = (supervisor.eax & CPUID_D_1_EAX_XSAVES) != 0 && vmx_runs(PROC2_XSAVES);
-    if (xsaves) {
-        xss_allowed = supervisor.ecx | (uint64_t)supervisor.edx << 32;
+    c->xsaves = (supervisor.eax & CPUID_D_1_EAX_XSAVES) != 0 && vmx_runs(PROC2_XSAVES);
+    if (c->xsaves) {
+        c->xss_allowed = supervisor.ecx | (uint64_t)supervisor.edx << 32;
         if (!pt()) {
-            xss_allowed &= ~((uint64_t)1 << XSAVE_PT);
+            c->xss_allowed &= ~((uint64_t)1 << XSAVE_PT);
         }
         if (!arch_lbr()) {
-            xss_allowed &= ~((uint64_t)1 << XSAVE_LBR);
+            c->xss_allowed &= ~((uint64_t)1 << XSAVE_LBR);
         }
     }
-    xsave_size = XSAVE_LEGACY_AND_HEADER;
+    c->xsave_size = XSAVE_LEGACY_AND_HEADER;
     for (size_t i = 2; i <= XSAVE_LAST_COMPONENT; i++) {
-        if ((xcr0_allowed & ((uint64_t)1 << i)) != 0) {
+        if ((c->xcr0_allowed & ((uint64_t)1 << i)) != 0) {
             struct cpuid_regs component = cpuid(0xd, i);
-            if (component.ebx + component.eax > xsave_size) {
-                xsave_size = component.ebx + component.eax;
+            if (component.ebx + component.eax > c->xsave_size) {
+                c->xsave_size = component.ebx + component.eax;
             }
         }
     }
@@ -582,24 +593,32 @@ void cpuid_init(void) {
         regs[i][2] = r.ecx;
         regs[i][3] = r.edx;
     }
-    cr4_allowed = CR4_PCE;
+    c->cr4_allowed = CR4_PCE;
     for (size_t i = 0; i < ARRAY_COUNT(cr4_features); i++) {
         if (((regs[cr4_features[i].leaf][cr4_features[i].reg] >> cr4_features[i].bit) & 1) != 0) {
-            cr4_allowed |= cr4_features[i].cr4;
+            c->cr4_allowed |= cr4_features[i].cr4;
         }
     }
 }
 
+void cpuid_cpu_init(struct cpu *cpu) {
+    struct cpuid_caps *c = kmalloc(sizeof(struct cpuid_caps));
+    *c = (struct cpuid_caps){ 0 };
+    // masked() reads the last leaves, which come first.
+    cpu->cpuid = c;
+    caps_read(c);
+}
+
 uint64_t cpuid_xcr0_allowed(void) {
-    return xcr0_allowed;
+    return cc()->xcr0_allowed;
 }
 
 uint64_t cpuid_xss_allowed(void) {
-    return xss_allowed;
+    return cc()->xss_allowed;
 }
 
 uint64_t cpuid_cr4_allowed(void) {
-    return cr4_allowed;
+    return cc()->cr4_allowed;
 }
 
 uint64_t cpuid_efer_allowed(struct vcpu *v) {
@@ -672,12 +691,13 @@ struct cpuid_regs cpuid_offered(uint32_t leaf, uint32_t subleaf) {
 }
 
 struct cpuid_regs cpuid_guest(struct vcpu *v, uint32_t leaf, uint32_t subleaf) {
+    const struct cpuid_caps *caps = cc();
     // Leaves past the last read on Intel's processors as the last basic one
     // (SDM 325462-093 Vol. 1, 21.1.3), which the guest's CPUID limit (msr.c)
     // makes leaf 2; APM 24594 rev. 3.38 leaves them undefined, and they read
     // as zeros.
-    uint32_t basic = (v->misc_enable & MISC_ENABLE_LIMIT_CPUID) != 0 ? 2 : last_basic;
-    if (leaf < 0x80000000 ? leaf > basic : leaf > last_extended) {
+    uint32_t basic = (v->misc_enable & MISC_ENABLE_LIMIT_CPUID) != 0 ? 2 : caps->last_basic;
+    if (leaf < 0x80000000 ? leaf > basic : leaf > caps->last_extended) {
         if (!virt_vmx) {
             return (struct cpuid_regs){ 0 };
         }
@@ -741,17 +761,17 @@ struct cpuid_regs cpuid_guest(struct vcpu *v, uint32_t leaf, uint32_t subleaf) {
         case 0xd: {
             // The components the guest may enable, and their descriptions.
             if (subleaf == 0) {
-                r.eax = (uint32_t)xcr0_allowed;
-                r.ecx = xsave_size;
-                r.edx = (uint32_t)(xcr0_allowed >> 32);
+                r.eax = (uint32_t)caps->xcr0_allowed;
+                r.ecx = caps->xsave_size;
+                r.edx = (uint32_t)(caps->xcr0_allowed >> 32);
             } else if (subleaf == 1) {
-                if (!xsaves) {
+                if (!caps->xsaves) {
                     r.eax &= ~CPUID_D_1_EAX_XSAVES;
                 }
-                r.ecx = (uint32_t)xss_allowed;
-                r.edx = (uint32_t)(xss_allowed >> 32);
+                r.ecx = (uint32_t)caps->xss_allowed;
+                r.edx = (uint32_t)(caps->xss_allowed >> 32);
             } else if (subleaf <= XSAVE_LAST_COMPONENT
-                    && ((xcr0_allowed | xss_allowed) & ((uint64_t)1 << subleaf)) != 0) {
+                    && ((caps->xcr0_allowed | caps->xss_allowed) >> subleaf & 1) != 0) {
                 r = cpuid(0xd, subleaf);
                 r.ecx &= XSAVE_COMPONENT_FLAGS;
                 r.edx = 0;
@@ -780,7 +800,7 @@ struct cpuid_regs cpuid_guest(struct vcpu *v, uint32_t leaf, uint32_t subleaf) {
             break;
         }
         case 0x80000000: {
-            r.eax = last_extended;
+            r.eax = caps->last_extended;
             break;
         }
         case 0x80000007: {

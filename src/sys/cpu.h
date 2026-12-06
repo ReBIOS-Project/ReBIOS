@@ -80,6 +80,7 @@ struct cpu_tss {
     uint16_t iomap_base;
 } __attribute__((packed));
 
+struct cpuid_caps;
 struct pmu_counters;
 struct svm_caps;
 struct thread;
@@ -156,11 +157,13 @@ struct cpu {
     uint64_t draw_copy_ticks;
     // What the processor draws the emulated VGA with (virt/vga.c).
     struct vga_scratch *vga_scratch;
-    // Its own performance counters (virt/pmu.c), and what its VMX or SVM has
-    // (virt/vmx.c, virt/svm.c).
+    // Its own performance counters (virt/pmu.c), what its VMX or SVM has
+    // (virt/vmx.c, virt/svm.c), and its leaves and bits for the guest
+    // (virt/cpuid.c).
     struct pmu_counters *pmu;
     struct vmx_caps *vmx;
     struct svm_caps *svm;
+    struct cpuid_caps *cpuid;
     // Whether its vCPU waits rather than runs the guest: halted, or not
     // started.
     _Atomic(bool) idle;

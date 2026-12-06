@@ -22,8 +22,12 @@
 #include <sys/x86.h>
 #include <virt/vcpu.h>
 
-// Needs virt_init() and msr_init(), which lifts the firmware's CPUID limit.
-void cpuid_init(void);
+struct cpu;
+
+// On each processor, after its virt_cpu_init() and once the firmware's CPUID
+// limit is lifted (msr_misc_enable_clear()): its own leaves and bits for the
+// guest's vCPU on it.
+void cpuid_cpu_init(struct cpu *cpu);
 
 // What the guest's CPUID returns: the processor's answers, cut down to the
 // leaves and bits the hypervisor knows the meaning of and lets the guest have,
