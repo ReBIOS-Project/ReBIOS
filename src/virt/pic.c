@@ -90,15 +90,15 @@ static unsigned int priority(const struct chip *c, unsigned int irq) {
     return (irq - c->lowest - 1) & 7;
 }
 
-// The input of highest priority among bits, or -1.
+// The input of highest priority among bits, or -1: the lowest bit set once
+// they are rotated so that bit 0 is the input of highest priority.
 static int highest(const struct chip *c, uint8_t bits) {
-    for (size_t p = 0; p < 8; p++) {
-        unsigned int irq = (c->lowest + 1 + p) & 7;
-        if ((bits & ((uint32_t)1 << irq)) != 0) {
-            return (int)irq;
-        }
+    if (bits == 0) {
+        return -1;
     }
-    return -1;
+    unsigned int first = (c->lowest + 1) & 7;
+    uint32_t rotated = ((uint32_t)bits >> first | (uint32_t)bits << (8 - first)) & 0xff;
+    return (int)(((unsigned int)__builtin_ctz(rotated) + first) & 7);
 }
 
 // The input the chip interrupts for, or -1.
