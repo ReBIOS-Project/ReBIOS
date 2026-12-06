@@ -210,24 +210,50 @@ static void regs_and(struct vlapic *vl, uint32_t offset, uint32_t bits) {
 }
 
 // What a processor's local APIC has, which the local APIC of the vCPU that
-// runs on it has too: each processor reads its own, as a hybrid processor's
-// cores may differ. Its version register, whether it has TSC-deadline mode,
-// and AMD's extended APIC space, where it has one: its feature register as the
-// guest reads it, and its extended LVT entries.
+// runs on it has too, and what of VMX's APIC virtualisation the processor has
+// for it: each processor reads its own, as a hybrid processor's cores may
+// differ. Its version register, whether it has TSC-deadline mode, and AMD's
+// extended APIC space, where it has one: its feature register as the guest
+// reads it, and its extended LVT entries.
 struct vlapic_caps {
     uint32_t version;
     bool tsc_deadline;
     bool ext_space;
     uint32_t ext_feature;
     size_t eilvt_count;
+    // Whether VMX virtualises accesses to the APIC-access page (SDM 325462-093
+    // Vol. 3C, 32.4).
+    bool accesses;
+    // VMX also virtualises reads of the registers and the delivery of
+    // interrupts (SDM 325462-093 Vol. 3C, 32.2, 32.4), which leaves writes
+    // with side effects to exits.
+    bool apicv;
+    bool posted;
+    // x2APIC mode's MSRs, where the processor virtualises them, read from the
+    // registers and write to them, but for those MSRs whose access exits.
+    bool x2apic_virtualisation;
+    // VMX posts IPIs between vCPUs itself (SDM 325462-093 Vol. 3C, 32.1.6), to
+    // PIDs a table finds by APIC ID, and sends their notifications to
+    // destinations it reads in the mode of the sender's local APIC, which is
+    // the hypervisor's.
+    bool ipiv;
+    // APIC-timer virtualisation (SDM 325462-093 Vol. 3C, 28.5.10), for the
+    // guest's timer in TSC-deadline mode: its IA32_TSC_DEADLINE reaches the
+    // VMCS's guest-deadline shadow and the processor's guest timer, whose
+    // events pend the timer's vector as a virtual interrupt, so that neither
+    // its writes of the deadline nor the deadline's coming exit.
+    bool vtimer;
 };
 
-// APIC-timer virtualisation (SDM 325462-093 Vol. 3C, 28.5.10), for the guest's
-// timer in TSC-deadline mode: its IA32_TSC_DEADLINE reaches the VMCS's
-// guest-deadline shadow and the processor's guest timer, whose events pend the
-// timer's vector as a virtual interrupt, so that neither its writes of the
-// deadline nor the deadline's coming exit.
-static bool vtimer_supported;
+// Whether any processor virtualises x2APIC mode's MSRs, the ICR's with IPI
+// virtualisation, and the timer's deadline, for the MSR bitmaps that each vCPU
+// picks from by its own processor's.
+static bool x2apic_somewhere;
+static bool x2apic_ipiv_somewhere;
+static bool vtimer_somewhere;
+// Whether every processor virtualises accesses to the APIC-access page, which
+// the EPT that all vCPUs share maps the guest's local APIC pages to.
+static bool accesses_everywhere = true;
 
 // The Max LVT Entry of the version register each LVT entry needs (SDM
 // 325462-093 Vol. 3A, 13.4.8): those beyond it are not there.
@@ -276,20 +302,18 @@ static struct spinlock page_lock;
 // 325462-093 Vol. 3C, 32.4), whose contents the processor then leaves alone:
 // vCPUs not in xAPIC mode find nothing there.
 static uintptr_t apic_access_page;
-// VMX also virtualises reads of the registers and the delivery of interrupts
-// (SDM 325462-093 Vol. 3C, 32.2, 32.4), which leaves writes with side effects
-// to exits.
-static bool apicv;
-static bool posted_interrupts;
-// x2APIC mode's MSRs, where the processor virtualises them, read from the
-// registers and write to them, but for those MSRs whose access exits.
-static bool x2apic_virtualisation;
-// VMX posts IPIs between vCPUs itself (SDM 325462-093 Vol. 3C, 32.1.6), to
-// PIDs a table finds by APIC ID, and sends their notifications to destinations
-// it reads in the mode of the sender's local APIC, which is the hypervisor's.
-static bool ipi_virtualization;
+// The table of the PIDs that IPI virtualisation posts to, by APIC ID.
 static uint64_t *pid_table;
 static uint32_t pid_table_last;
+
+// A vCPU's PID in the table, which IPI virtualisation on any processor that
+// has it posts to.
+static void pid_entry_set(const struct vlapic *vl) {
+    atomic_store_explicit(
+        (_Atomic(uint64_t) *)&pid_table[vl->id], (uint64_t)(uintptr_t)vl->posted | 1,
+        memory_order_release
+    );
+}
 
 // The x2APIC MSRs whose registers hold what they read as, and those whose
 // writes VMX virtualises with virtual-interrupt delivery (SDM 325462-093 Vol.
@@ -387,10 +411,39 @@ void vlapic_cpu_init(struct cpu *cpu) {
             lvt_everywhere &= ~((uint32_t)1 << i);
         }
     }
+    if (virt_vmx && vmx_secondary_allowed(PROC2_VIRT_APIC_ACCESSES)) {
+        c->accesses = true;
+        c->apicv = vmx_secondary_allowed(PROC2_APIC_REG_VIRT | PROC2_VIRT_INTR_DELIVERY);
+        c->posted = c->apicv && vmx_pin_allowed(PIN_POSTED_INTR);
+        c->x2apic_virtualisation = c->apicv && vmx_secondary_allowed(PROC2_VIRT_X2APIC);
+        // The last index is a 16-bit field.
+        c->ipiv = c->posted && vmx_tertiary_allowed(PROC3_IPI_VIRT) && pid_table_last <= 0xffff;
+        c->vtimer = c->apicv && c->tsc_deadline && vmx_tertiary_allowed(PROC3_APIC_TIMER_VIRT);
+    } else if (virt_vmx) {
+        accesses_everywhere = false;
+    }
+    x2apic_somewhere |= c->x2apic_virtualisation;
+    x2apic_ipiv_somewhere |= c->x2apic_virtualisation && c->ipiv;
+    vtimer_somewhere |= c->vtimer;
+    if (c->ipiv && pid_table == NULL) {
+        pid_table = page_alloc(page_count((pid_table_last + 1) * 8));
+        // The PIDs of the vCPUs of the processors that started before.
+        for (size_t i = 0; i < smp_cpu_count(); i++) {
+            const struct vcpu *v = smp_cpu(i)->vcpu;
+            if (v != NULL && v->vlapic->posted != NULL) {
+                pid_entry_set(v->vlapic);
+            }
+        }
+    }
     cpu->vlapic = c;
 }
 
 void vlapic_init(void) {
+    for (size_t i = 0; i < smp_cpu_count(); i++) {
+        if (smp_cpu(i)->apic_id > pid_table_last) {
+            pid_table_last = smp_cpu(i)->apic_id;
+        }
+    }
     vlapic_cpu_init(this_cpu());
     const struct vlapic_caps *bsp = this_cpu()->vlapic;
     legacy_svr = lapic_read(APIC_SVR);
@@ -414,29 +467,10 @@ void vlapic_init(void) {
             legacy_eilvt[i] = lapic_read(eilvt_reg(i)) & EILVT_WRITABLE;
         }
     }
-    if (virt_vmx && vmx_secondary_allowed(PROC2_VIRT_APIC_ACCESSES)) {
+    if (bsp->accesses) {
         uint8_t *page = page_alloc(1);
         memset(page, 0xff, PAGE_SIZE);
         apic_access_page = (uintptr_t)page;
-        apicv = vmx_secondary_allowed(PROC2_APIC_REG_VIRT | PROC2_VIRT_INTR_DELIVERY);
-        posted_interrupts = apicv && vmx_pin_allowed(PIN_POSTED_INTR);
-        x2apic_virtualisation = apicv && vmx_secondary_allowed(PROC2_VIRT_X2APIC);
-        ipi_virtualization = posted_interrupts && vmx_tertiary_allowed(PROC3_IPI_VIRT);
-        vtimer_supported = apicv && bsp->tsc_deadline
-                        && vmx_tertiary_allowed(PROC3_APIC_TIMER_VIRT);
-    }
-    if (ipi_virtualization) {
-        for (size_t i = 0; i < smp_cpu_count(); i++) {
-            if (smp_cpu(i)->apic_id > pid_table_last) {
-                pid_table_last = smp_cpu(i)->apic_id;
-            }
-        }
-        // The last index is a 16-bit field.
-        if (pid_table_last > 0xffff) {
-            ipi_virtualization = false;
-        } else {
-            pid_table = page_alloc(page_count((pid_table_last + 1) * 8));
-        }
     }
     if (!virt_vmx && svm_caps()->avic) {
         // RAM, as AVIC may fail to redirect accesses to MMIO (AMD 56683 rev.
@@ -448,7 +482,6 @@ void vlapic_init(void) {
         avic_logical_table = page_alloc(1);
         avic_supported = true;
     }
-    trap_page(VLAPIC_DEFAULT_BASE);
     virt_intercept_msr(MSR_IA32_APIC_BASE, true, true);
     virt_intercept_msr(MSR_IA32_XAPIC_DISABLE_STATUS, true, true);
     for (size_t msr = MSR_X2APIC_FIRST; msr <= MSR_X2APIC_LAST; msr++) {
@@ -457,7 +490,15 @@ void vlapic_init(void) {
 }
 
 void vlapic_cpus_started(void) {
-    if (x2apic_virtualisation || svm_caps()->x2avic) {
+    // A vCPU whose processor does not virtualise the accesses would reach the
+    // page itself. The page stays, as the VMCSs of the vCPUs already made name
+    // it.
+    if (virt_vmx && apic_access_page != 0 && !accesses_everywhere) {
+        printf("Local APIC accesses exit: not every processor virtualises them\n");
+        apic_access_page = 0;
+    }
+    trap_page(VLAPIC_DEFAULT_BASE);
+    if (x2apic_somewhere || svm_caps()->x2avic) {
         for (size_t i = 0; i < ARRAY_COUNT(x2apic_passed_reads); i++) {
             uint32_t reg = x2apic_passed_reads[i];
             if (lvt_reg_everywhere(reg)) {
@@ -476,10 +517,10 @@ void vlapic_cpus_started(void) {
     }
     // Without IPI virtualisation, a write to the ICR's MSR would be the
     // processor's (SDM 325462-093 Vol. 3C, 32.5).
-    if (ipi_virtualization && x2apic_virtualisation) {
+    if (x2apic_ipiv_somewhere) {
         virt_x2apic_icr_passed(MSR_X2APIC_ICR);
     }
-    if (vtimer_supported) {
+    if (vtimer_somewhere) {
         virt_deadline_msr_passed();
     }
 }
@@ -499,26 +540,29 @@ static bool sw_enabled(const struct vlapic *vl) {
 // The processor virtualises the vCPU's accesses to the APIC-access page while
 // its local APIC is in xAPIC mode, and its x2APIC MSRs in x2APIC mode.
 static void access_virtualisation(const struct vlapic *vl) {
-    if (!virt_vmx || apic_access_page == 0) {
+    const struct vlapic_caps *c = vl->caps;
+    if (!c->accesses) {
         return;
     }
     uint64_t controls = vmx_read(VMCS_PROC_CONTROLS2);
     uint64_t was = controls;
     controls &= ~(uint64_t)(PROC2_VIRT_APIC_ACCESSES | PROC2_VIRT_X2APIC);
-    bool x2 = x2apic_virtualisation && x2apic(vl);
+    bool x2 = c->x2apic_virtualisation && x2apic(vl);
     if (enabled(vl) && !x2apic(vl)) {
-        // Translations from before it may not know the page is special (SDM
-        // 325462-093 Vol. 3C, 32.4.5).
-        if ((was & PROC2_VIRT_APIC_ACCESSES) == 0) {
-            gpt_flush();
+        if (apic_access_page != 0) {
+            // Translations from before it may not know the page is special
+            // (SDM 325462-093 Vol. 3C, 32.4.5).
+            if ((was & PROC2_VIRT_APIC_ACCESSES) == 0) {
+                gpt_flush();
+            }
+            controls |= PROC2_VIRT_APIC_ACCESSES;
         }
-        controls |= PROC2_VIRT_APIC_ACCESSES;
     } else if (x2) {
         controls |= PROC2_VIRT_X2APIC;
     }
     vmx_write(VMCS_PROC_CONTROLS2, controls);
-    if (x2apic_virtualisation || vtimer_supported) {
-        vmx_write(VMCS_MSR_BITMAP, virt_msr_bitmap_for(x2, ipi_virtualization, vl->vtimer));
+    if (c->x2apic_virtualisation || c->vtimer) {
+        vmx_write(VMCS_MSR_BITMAP, virt_msr_bitmap_for(x2, c->ipiv, vl->vtimer));
     }
 }
 
@@ -786,7 +830,7 @@ static uint32_t ipiv_destination(uint32_t id, bool x2apic_mode) {
 }
 
 static void post_recheck_soon(struct vlapic *vl) {
-    if (posted_interrupts || avic_supported) {
+    if (vl->caps->posted || avic_supported) {
         vl->post_recheck = true;
     }
 }
@@ -1067,7 +1111,7 @@ void vlapic_create(struct vcpu *v) {
     struct vlapic *vl = kmalloc(sizeof(struct vlapic));
     *vl = (struct vlapic){ .id = v->cpu->apic_id, .caps = v->cpu->vlapic };
     vl->regs = page_alloc(1);
-    if (virt_vmx && posted_interrupts) {
+    if (vl->caps->posted) {
         vl->posted = page_alloc(1);
     }
     v->vlapic = vl;
@@ -1083,16 +1127,16 @@ void vlapic_power_on(struct vcpu *v) {
     if (virt_vmx) {
         vmx_write(VMCS_VIRTUAL_APIC_ADDR, (uint64_t)(uintptr_t)vl->regs);
         vmx_write(VMCS_TPR_THRESHOLD, 0);
-        if (apic_access_page != 0) {
+        if (vl->caps->accesses && apic_access_page != 0) {
             vmx_write(VMCS_APIC_ACCESS_ADDR, apic_access_page);
         }
-        if (apicv) {
+        if (vl->caps->apicv) {
             vmx_write(
                 VMCS_PROC_CONTROLS2,
                 vmx_read(VMCS_PROC_CONTROLS2) | PROC2_APIC_REG_VIRT | PROC2_VIRT_INTR_DELIVERY
             );
         }
-        if (posted_interrupts) {
+        if (vl->caps->posted) {
             memset(vl->posted, 0, PAGE_SIZE);
             vmx_write(VMCS_PIN_CONTROLS, vmx_read(VMCS_PIN_CONTROLS) | PIN_POSTED_INTR);
             vmx_write(VMCS_POSTED_INTR_NV, VLAPIC_POSTED_VECTOR);
@@ -1102,12 +1146,11 @@ void vlapic_power_on(struct vcpu *v) {
                 &vl->posted->notification, (uint32_t)VLAPIC_POSTED_VECTOR << POSTED_VECTOR_SHIFT
             );
             atomic_init(&vl->posted->destination, ipiv_destination(vl->id, lapic_host_x2apic()));
+            if (pid_table != NULL) {
+                pid_entry_set(vl);
+            }
         }
-        if (ipi_virtualization) {
-            atomic_store_explicit(
-                (_Atomic(uint64_t) *)&pid_table[vl->id], (uint64_t)(uintptr_t)vl->posted | 1,
-                memory_order_release
-            );
+        if (vl->caps->ipiv) {
             vmx_write(VMCS_PROC_CONTROLS, vmx_read(VMCS_PROC_CONTROLS) | PROC_TERTIARY_CONTROLS);
             vmx_write(VMCS_TERTIARY_CONTROLS, vmx_read(VMCS_TERTIARY_CONTROLS) | PROC3_IPI_VIRT);
             vmx_write(VMCS_PID_POINTER_TABLE, (uint64_t)(uintptr_t)pid_table);
@@ -1176,7 +1219,7 @@ bool vlapic_virtual_delivery(struct vcpu *v) {
         return false;
     }
     return virt_vmx
-         ? apicv
+         ? v->vlapic->caps->apicv
          : atomic_load_explicit(&v->vlapic->avic, memory_order_acquire) != AVIC_OFF;
 }
 
@@ -1262,7 +1305,7 @@ static bool vtimer_wanted(struct vcpu *v) {
     struct vlapic *vl = v->vlapic;
     uint32_t lvt = regs_get(vl, APIC_LVT_TIMER);
     bool deadline_mode = timer_mode(vl) == APIC_LVT_TIMER_TSC_DEADLINE;
-    return vtimer_supported && !nvmx_in_l2(v) && enabled(vl) && sw_enabled(vl) && deadline_mode
+    return vl->caps->vtimer && !nvmx_in_l2(v) && enabled(vl) && sw_enabled(vl) && deadline_mode
         && (lvt & APIC_LVT_MASKED) == 0 && (lvt & 0xff) >= 16;
 }
 
@@ -1631,8 +1674,8 @@ void vlapic_posted_log(void) {
 void vlapic_before_entry(struct vcpu *v) {
     struct vlapic *vl = v->vlapic;
     merge(vl);
-    if (apicv) {
-        if (vtimer_supported) {
+    if (vl->caps->apicv) {
+        if (vl->caps->vtimer) {
             vtimer_enter(v);
         }
         virtual_delivery(vl);
@@ -1879,7 +1922,7 @@ bool vlapic_post_target(
     struct remap_target *target
 ) {
     if (virt_vmx) {
-        if (!posted_interrupts || remap_x2apic_on() != lapic_host_x2apic()) {
+        if (remap_x2apic_on() != lapic_host_x2apic()) {
             return false;
         }
     } else if (!atomic_load_explicit(&avic_wanted, memory_order_acquire)) {
@@ -1911,7 +1954,8 @@ bool vlapic_post_target(
             break;
         }
     }
-    if (found == NULL || !enabled(found->vlapic) || !sw_enabled(found->vlapic)) {
+    if (found == NULL || !enabled(found->vlapic) || !sw_enabled(found->vlapic)
+     || (virt_vmx && found->vlapic->posted == NULL)) {
         return false;
     }
     *target = (struct remap_target){
