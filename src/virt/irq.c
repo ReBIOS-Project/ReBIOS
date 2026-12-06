@@ -294,8 +294,9 @@ static bool reaches_guest(uint32_t gsi, const struct route *r) {
         && (gsi == irq_isa_gsi(ISA_IRQ_TIMER) || gsi == irq_isa_gsi(ISA_IRQ_RTC));
 }
 
-// What the host's entry for a GSI is to hold, and who owns it.
-static uint64_t desired(uint32_t gsi, struct route *r, int *owner) {
+// What the host's entry for a GSI is to hold, and who owns it, given the
+// guest's I/O APIC entry for the route, where it has one (have).
+static uint64_t desired(uint32_t gsi, struct route *r, bool have, uint64_t vrte, int *owner) {
     uint64_t rte;
     if (r->handler != NULL && irq_slot_fixed(&r->own, bsp, VLAPIC_DEVICE_VECTOR)) {
         *owner = OWNER_HYPERVISOR;
@@ -308,17 +309,17 @@ static uint64_t desired(uint32_t gsi, struct route *r, int *owner) {
     }
     // The guest's entry, on a vector of the hypervisor's, to the processor of
     // the first vCPU it names: delivery follows the guest's entry.
-    bool mirror = vioapic_rte(r->guest_gsi, &rte) && (rte & IOAPIC_RTE_MASKED) == 0
-               && (rte & IOAPIC_RTE_DELIVERY_MASK) != IOAPIC_RTE_DELIVERY_EXTINT;
+    bool mirror = have && (vrte & IOAPIC_RTE_MASKED) == 0
+               && (vrte & IOAPIC_RTE_DELIVERY_MASK) != IOAPIC_RTE_DELIVERY_EXTINT;
     if (mirror && r->slot.cpu == NULL) {
-        uint32_t destination = (uint32_t)(rte >> IOAPIC_RTE_DEST_SHIFT);
-        bool logical = (rte & IOAPIC_RTE_LOGICAL) != 0;
+        uint32_t destination = (uint32_t)(vrte >> IOAPIC_RTE_DEST_SHIFT);
+        bool logical = (vrte & IOAPIC_RTE_LOGICAL) != 0;
         mirror = irq_slot_place(&r->slot, vlapic_target(destination, logical), 1);
     }
     if (mirror) {
         *owner = OWNER_MIRROR;
         uint64_t host = irq_slot_rte(
-            &r->slot, (rte & IOAPIC_RTE_LEVEL) != 0, (rte & IOAPIC_RTE_ACTIVE_LOW) != 0
+            &r->slot, (vrte & IOAPIC_RTE_LEVEL) != 0, (vrte & IOAPIC_RTE_ACTIVE_LOW) != 0
         );
         if (r->held) {
             host |= IOAPIC_RTE_MASKED;
@@ -377,11 +378,10 @@ static void resample(void) {
     }
 }
 
-// Where a line the hypervisor drives reaches the guest: its I/O APIC entry,
-// while unmasked, else its 8259.
-static void virtual_deliver(struct route *r) {
-    uint64_t vrte;
-    bool apic = vioapic_rte(r->guest_gsi, &vrte) && (vrte & IOAPIC_RTE_MASKED) == 0
+// Where a line the hypervisor drives reaches the guest: its I/O APIC entry
+// (vrte, where it has one), while unmasked, else its 8259.
+static void virtual_deliver(struct route *r, bool have, uint64_t vrte) {
+    bool apic = have && (vrte & IOAPIC_RTE_MASKED) == 0
              && (vrte & IOAPIC_RTE_DELIVERY_MASK) != IOAPIC_RTE_DELIVERY_EXTINT;
     if (r->irq >= 0) {
         pic_set_irq((unsigned int)r->irq, !apic && r->virtual_asserted);
@@ -417,19 +417,27 @@ static void update(void) {
     for (size_t gsi = 0; gsi < route_count; gsi++) {
         struct route *r = &routes[gsi];
         uint64_t vrte;
-        if (vioapic_rte(gsi, &vrte) && (vrte & IOAPIC_RTE_MASKED) == 0
+        bool have = vioapic_rte(gsi, &vrte);
+        if (have && (vrte & IOAPIC_RTE_MASKED) == 0
          && (vrte & IOAPIC_RTE_DELIVERY_MASK) == IOAPIC_RTE_DELIVERY_EXTINT) {
             struct cpu *target = smp_cpu_by_apic_id((uint32_t)(vrte >> IOAPIC_RTE_DEST_SHIFT));
             atomic_store_explicit(&extint_target, target, memory_order_relaxed);
         }
+        // The guest's entry for the route: the one just read, where the guest
+        // sees the line at its own GSI, as it mostly does.
+        uint64_t guest_rte = vrte;
+        bool guest_have = have;
+        if (r->guest_gsi != gsi) {
+            guest_have = vioapic_rte(r->guest_gsi, &guest_rte);
+        }
         if (r->virtual_line) {
-            virtual_deliver(r);
+            virtual_deliver(r, guest_have, guest_rte);
         }
         if (r->io == NULL) {
             continue;
         }
         int owner;
-        uint64_t rte = desired(gsi, r, &owner);
+        uint64_t rte = desired(gsi, r, guest_have, guest_rte, &owner);
         if (owner != OWNER_PIC && r->asserted) {
             r->asserted = false;
             if (r->irq >= 0) {
