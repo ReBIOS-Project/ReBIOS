@@ -127,6 +127,11 @@ struct cpu {
     _Atomic(bool) taking_interrupts;
     // IA32_APIC_BASE, once lapic_host_init() set it for good, else 0.
     uint64_t apic_base;
+    // The rate of its local APIC timer's clock, measured as it first started,
+    // as not every processor says, and whether the timer has a TSC-deadline
+    // mode that works (hw/lapic.c).
+    uint64_t timer_hz;
+    bool timer_tsc_deadline;
     // The thread the CPU runs, while it runs one.
     struct thread *thread;
     // Whether the CPU gives the threads their turn, in which an interrupt ends

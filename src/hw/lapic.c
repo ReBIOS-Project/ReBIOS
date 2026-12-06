@@ -24,6 +24,7 @@
 #include <lib/util.h>
 #include <sys/cpu.h>
 #include <sys/fixup.h>
+#include <sys/smp.h>
 #include <sys/x86.h>
 
 #define IPI_TIMEOUT_NS ((uint64_t)100000000)
@@ -44,9 +45,6 @@
 
 // The mode lapic_host_choose() chose for every local APIC.
 static bool host_x2apic;
-static bool timer_tsc_deadline;
-// The rate of the timer's clock, measured once, as not every processor says.
-static uint64_t timer_hz;
 
 // The microcode that family 6 models need for a working TSC-deadline mode,
 // from Linux 7.3's deadline_match[] (arch/x86/kernel/apic/apic.c), whose first
@@ -270,11 +268,11 @@ static void host_mode(void) {
 }
 
 uint64_t lapic_timer_to_tsc(uint64_t ticks) {
-    return mul_div(ticks, time_tsc_hz(), timer_hz);
+    return mul_div(ticks, time_tsc_hz(), this_cpu()->timer_hz);
 }
 
 uint64_t lapic_timer_from_tsc(uint64_t tsc) {
-    return mul_div(tsc, timer_hz, time_tsc_hz());
+    return mul_div(tsc, this_cpu()->timer_hz, time_tsc_hz());
 }
 
 static void timer_measure(uint8_t timer_vector) {
@@ -285,18 +283,29 @@ static void timer_measure(uint8_t timer_vector) {
     uint32_t left = lapic_read(APIC_TIMER_CURRENT);
     uint64_t elapsed = rdtsc() - start;
     lapic_write(APIC_TIMER_INITIAL, 0);
-    timer_hz = (UINT32_MAX - left) * time_tsc_hz() / elapsed;
-    timer_tsc_deadline = (cpuid(1, 0).ecx & CPUID_1_ECX_TSC_DEADLINE) != 0
-                      && deadline_microcode_ok();
-    printf(
-        "Local APIC timer at %llu MHz%s\n",
-        (unsigned long long)(timer_hz / 1000000),
-        timer_tsc_deadline ? ", with a TSC-deadline mode" : ""
-    );
+    struct cpu *cpu = this_cpu();
+    cpu->timer_hz = (UINT32_MAX - left) * time_tsc_hz() / elapsed;
+    cpu->timer_tsc_deadline = (cpuid(1, 0).ecx & CPUID_1_ECX_TSC_DEADLINE) != 0
+                           && deadline_microcode_ok();
+    // The others' where they differ from the boot processor's, by more than
+    // the measurement's own spread.
+    const struct cpu *bsp = smp_cpu(0);
+    uint64_t spread = cpu->bsp ? 0 : bsp->timer_hz / 100;
+    bool differs = !cpu->bsp
+                && (cpu->timer_tsc_deadline != bsp->timer_tsc_deadline
+                 || cpu->timer_hz > bsp->timer_hz + spread
+                 || cpu->timer_hz < bsp->timer_hz - spread);
+    if (cpu->bsp || differs) {
+        printf(
+            "Local APIC timer of processor %#x at %llu MHz%s\n",
+            cpu->apic_id, (unsigned long long)(cpu->timer_hz / 1000000),
+            cpu->timer_tsc_deadline ? ", with a TSC-deadline mode" : ""
+        );
+    }
 }
 
 void lapic_timer_arm(uint64_t tsc) {
-    if (timer_tsc_deadline) {
+    if (this_cpu()->timer_tsc_deadline) {
         wrmsr(MSR_IA32_TSC_DEADLINE, tsc);
         return;
     }
@@ -334,13 +343,14 @@ void lapic_host_init(uint8_t spurious_vector, uint8_t timer_vector) {
     lapic_write(APIC_LVT_LINT0, APIC_LVT_MASKED);
     lapic_write(APIC_TIMER_INITIAL, 0);
     lapic_write(APIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_1);
-    if (timer_hz == 0) {
+    const struct cpu *cpu = this_cpu();
+    if (cpu->timer_hz == 0) {
         timer_measure(timer_vector);
     }
-    if (timer_tsc_deadline) {
+    if (cpu->timer_tsc_deadline) {
         wrmsr(MSR_IA32_TSC_DEADLINE, 0);
     }
-    uint32_t mode = timer_tsc_deadline ? APIC_LVT_TIMER_TSC_DEADLINE : 0;
+    uint32_t mode = cpu->timer_tsc_deadline ? APIC_LVT_TIMER_TSC_DEADLINE : 0;
     lapic_write(APIC_LVT_TIMER, timer_vector | mode);
     // Before any WRMSR to the deadline (SDM 325462-093 Vol. 3A, 13.5.4.1).
     asm volatile ("mfence" ::: "memory");
