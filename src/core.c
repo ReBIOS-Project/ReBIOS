@@ -64,7 +64,6 @@
 #include <virt/profile.h>
 #include <virt/rcba.h>
 #include <virt/rtc.h>
-#include <virt/svm.h>
 #include <virt/tco.h>
 #include <virt/usb.h>
 #include <virt/vacpi.h>
@@ -138,7 +137,7 @@ static void bsp_main(void *arg) {
     vga_cpus_started();
     vlapic_cpus_started();
     ioapic_init();
-    remap_init(!virt_vmx && svm_caps()->avic, VLAPIC_KICK_VECTOR);
+    remap_init(vlapic_avic_supported(), VLAPIC_KICK_VECTOR);
     vioapic_init();
     irq_init();
     // The legacy devices' emulations ask the namespace which real ones exist.

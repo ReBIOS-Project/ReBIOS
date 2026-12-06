@@ -164,6 +164,8 @@ void vlapic_eoi_exit(struct vcpu *v, uint8_t vector);
 // The guest wrote a register with side effects at a page offset, with the
 // value already in place.
 void vlapic_apic_write(struct vcpu *v, uint32_t offset);
+// Whether AVIC may run the local APICs, once every processor started.
+bool vlapic_avic_supported(void);
 // AVIC's exits: an IPI it could not complete, and an access it does not
 // accelerate (APM 24593 rev. 3.45, 15.29.9).
 void vlapic_avic_ipi_exit(struct vcpu *v, uint64_t info1, uint64_t info2);

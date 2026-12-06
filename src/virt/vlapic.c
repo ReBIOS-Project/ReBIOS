@@ -338,6 +338,12 @@ static const uint32_t x2apic_passed_writes[] = {
 // vCPU can take the 8259's interrupts, whose interrupt windows it ignores (APM
 // 24593 rev. 3.45, 15.29.4.1), or while their IDs do not fit its tables.
 static bool avic_supported;
+// Whether every processor has AVIC, and x2AVIC, whose IDs the tables then
+// hold, and whether any has x2AVIC, for the vCPUs whose processors run x2APIC
+// mode with it.
+static bool avic_everywhere = true;
+static bool x2avic_everywhere = true;
+static bool x2avic_somewhere;
 static _Atomic(bool) avic_wanted;
 static _Atomic(bool) avic_mapped;
 // Something that decides it changed: it is decided again before the next
@@ -387,6 +393,10 @@ uintptr_t vlapic_access_address(void) {
     return virt_vmx ? apic_access_page : 0;
 }
 
+bool vlapic_avic_supported(void) {
+    return avic_supported;
+}
+
 bool vlapic_access_page(uintptr_t hpa) {
     return apic_access_page != 0 && hpa == apic_access_page;
 }
@@ -421,6 +431,11 @@ void vlapic_cpu_init(struct cpu *cpu) {
         c->vtimer = c->apicv && c->tsc_deadline && vmx_tertiary_allowed(PROC3_APIC_TIMER_VIRT);
     } else if (virt_vmx) {
         accesses_everywhere = false;
+    }
+    if (!virt_vmx) {
+        avic_everywhere &= svm_caps()->avic;
+        x2avic_everywhere &= svm_caps()->x2avic;
+        x2avic_somewhere |= svm_caps()->x2avic;
     }
     x2apic_somewhere |= c->x2apic_virtualisation;
     x2apic_ipiv_somewhere |= c->x2apic_virtualisation && c->ipiv;
@@ -497,8 +512,14 @@ void vlapic_cpus_started(void) {
         printf("Local APIC accesses exit: not every processor virtualises them\n");
         apic_access_page = 0;
     }
+    if (avic_supported && !avic_everywhere) {
+        printf("AVIC off: not every processor has it\n");
+        avic_supported = false;
+        apic_access_page = 0;
+    }
     trap_page(VLAPIC_DEFAULT_BASE);
-    if (x2apic_somewhere || svm_caps()->x2avic) {
+    bool x2avic = avic_supported && x2avic_somewhere;
+    if (x2apic_somewhere || x2avic) {
         for (size_t i = 0; i < ARRAY_COUNT(x2apic_passed_reads); i++) {
             uint32_t reg = x2apic_passed_reads[i];
             if (lvt_reg_everywhere(reg)) {
@@ -511,7 +532,7 @@ void vlapic_cpus_started(void) {
         for (size_t i = 0; i < ARRAY_COUNT(x2apic_passed_writes); i++) {
             virt_x2apic_msr_passed(MSR_X2APIC_FIRST + (x2apic_passed_writes[i] >> 4), false, true);
         }
-        if (svm_caps()->x2avic) {
+        if (x2avic) {
             virt_x2apic_msr_passed(MSR_X2APIC_ICR, false, true);
         }
     }
@@ -938,7 +959,7 @@ static bool avic_decide(bool *map) {
     // The IDs its tables hold in the modes (APM 24593 rev. 3.45, 15.29.4.3),
     // all of which xAPIC mode's broadcasts are to reach, and, before x2AVIC,
     // the 8-bit IDs its doorbells name (APM 24593 rev. 3.45, Figure 15-22).
-    if (max_id > (svm_caps()->x2avic && !any_xapic ? X2AVIC_MAX_ID : AVIC_MAX_ID)) {
+    if (max_id > (x2avic_everywhere && !any_xapic ? X2AVIC_MAX_ID : AVIC_MAX_ID)) {
         want = false;
     }
     // Its table matches 8-bit IDs, and 4-bit ones match alike while every
