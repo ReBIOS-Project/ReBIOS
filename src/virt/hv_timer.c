@@ -29,20 +29,32 @@
 
 static struct hv_timer *timers[MAX_TIMERS];
 static size_t timer_count;
+// The earliest deadline, as the boot processor last worked it out, and whether
+// a deadline changed since, each set raising it after its deadline.
+static uint64_t earliest;
+static _Atomic(bool) changed = true;
 
 void hv_timer_add(struct hv_timer *timer) {
     if (timer_count == MAX_TIMERS) {
         panic("Too many hypervisor timers\n");
     }
     timers[timer_count++] = timer;
+    atomic_store_explicit(&changed, true, memory_order_release);
 }
 
 void hv_timer_set(struct hv_timer *timer, uint64_t tsc) {
     atomic_store_explicit(&timer->deadline, tsc, memory_order_release);
+    atomic_store_explicit(&changed, true, memory_order_release);
     vcpu_kick(smp_cpu(0));
 }
 
+// The flag is lowered before the deadlines are read, by a locked exchange that
+// no read passes, so that a set while they are read raises it again.
 uint64_t hv_timer_next(void) {
+    if (!atomic_load_explicit(&changed, memory_order_acquire)) {
+        return earliest;
+    }
+    atomic_exchange_explicit(&changed, false, memory_order_seq_cst);
     uint64_t next = 0;
     for (size_t i = 0; i < timer_count; i++) {
         uint64_t deadline = atomic_load_explicit(&timers[i]->deadline, memory_order_acquire);
@@ -50,11 +62,16 @@ uint64_t hv_timer_next(void) {
             next = deadline;
         }
     }
+    earliest = next;
     return next;
 }
 
 void hv_timer_run(void) {
+    uint64_t next = hv_timer_next();
     uint64_t now = rdtsc();
+    if (next == 0 || next > now) {
+        return;
+    }
     for (size_t i = 0; i < timer_count; i++) {
         struct hv_timer *timer = timers[i];
         uint64_t deadline = atomic_load_explicit(&timer->deadline, memory_order_acquire);
@@ -69,4 +86,6 @@ void hv_timer_run(void) {
             timer->fired(timer->ctx);
         }
     }
+    // Those it ran have no deadline now.
+    atomic_store_explicit(&changed, true, memory_order_relaxed);
 }

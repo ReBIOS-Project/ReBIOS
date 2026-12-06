@@ -33,7 +33,7 @@ struct hv_timer {
 void hv_timer_add(struct hv_timer *timer);
 // From any processor. 0 stops the timer.
 void hv_timer_set(struct hv_timer *timer, uint64_t tsc);
-// The earliest deadline, or 0.
+// On the boot processor, the earliest deadline, or 0.
 uint64_t hv_timer_next(void);
 // On the boot processor, calls those that are due.
 void hv_timer_run(void);
