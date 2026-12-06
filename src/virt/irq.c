@@ -290,8 +290,8 @@ static bool reaches_guest(uint32_t gsi, const struct route *r) {
     if (r->given) {
         return true;
     }
-    return (gsi == irq_isa_gsi(ISA_IRQ_TIMER) || gsi == irq_isa_gsi(ISA_IRQ_RTC))
-        && hpet_replaces_pit();
+    return hpet_replaces_pit()
+        && (gsi == irq_isa_gsi(ISA_IRQ_TIMER) || gsi == irq_isa_gsi(ISA_IRQ_RTC));
 }
 
 // What the host's entry for a GSI is to hold, and who owns it.
@@ -346,18 +346,25 @@ static uint64_t desired(uint32_t gsi, struct route *r, int *owner) {
 // done with them: acknowledged, then unmasked and out of service. If still
 // asserted, they interrupt again when unmasked at the host.
 static void resample(void) {
+    uint32_t done = 0;
     for (size_t irq = 0; irq < ISA_IRQS; irq++) {
-        if (!pic_acknowledged(irq) || pic_masked(irq) || pic_in_service(irq)) {
-            continue;
+        if (pic_acknowledged(irq) && !pic_masked(irq) && !pic_in_service(irq)) {
+            done |= (uint32_t)1 << irq;
         }
-        bool deasserted = false;
-        for (size_t gsi = 0; gsi < route_count; gsi++) {
-            if (routes[gsi].irq == (int)irq && routes[gsi].asserted && !routes[gsi].virtual_line) {
-                routes[gsi].asserted = false;
-                deasserted = true;
-            }
+    }
+    // Lowering an input changes no input's acknowledgement, mask, or service,
+    // so one pass over the routes finds every line to lower.
+    uint32_t deasserted = 0;
+    for (size_t gsi = 0; gsi < route_count; gsi++) {
+        struct route *r = &routes[gsi];
+        bool input_done = r->irq >= 0 && r->irq < ISA_IRQS && (done & (uint32_t)1 << r->irq) != 0;
+        if (input_done && r->asserted && !r->virtual_line) {
+            r->asserted = false;
+            deasserted |= (uint32_t)1 << r->irq;
         }
-        if (deasserted) {
+    }
+    for (size_t irq = 0; irq < ISA_IRQS; irq++) {
+        if ((deasserted & (uint32_t)1 << irq) != 0) {
             pic_set_irq(irq, false);
         }
     }
@@ -422,9 +429,13 @@ static void update(void) {
                 left |= (uint32_t)1 << r->irq;
             }
         }
+        // The lock held here keeps the route's slot as it is, and only one in
+        // use has vectors to give back.
         if (owner != OWNER_MIRROR) {
             r->held = false;
-            irq_slot_free(&r->slot);
+            if (r->slot.cpu != NULL) {
+                irq_slot_free(&r->slot);
+            }
         }
         r->owner = owner;
         if (rte != r->host_rte) {
