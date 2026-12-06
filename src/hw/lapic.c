@@ -253,11 +253,26 @@ bool lapic_host_x2apic(void) {
     return host_x2apic;
 }
 
-// Where the firmware left the local APIC in x2APIC mode, lapic_host_choose()
-// chose it, so the APIC only ever enters x2APIC mode here, which keeps its
-// registers (SDM 325462-093 Vol. 3A, 13.12.5).
+// Where the firmware left the boot processor's local APIC in x2APIC mode,
+// lapic_host_choose() chose it, so the APIC only ever enters x2APIC mode here,
+// which keeps its registers (SDM 325462-093 Vol. 3A, 13.12.5). A processor
+// whose local APIC cannot run in the mode chosen for all cannot run the guest.
 static void host_mode(void) {
     uint64_t base = rdmsr(MSR_IA32_APIC_BASE);
+    if (host_x2apic && !lapic_x2apic_supported()) {
+        panic(
+            "The processor with APIC ID %#x cannot run the guest: its local APIC has no x2APIC "
+            "mode, which the others run in\n",
+            this_cpu()->apic_id
+        );
+    }
+    if (!host_x2apic && (base & APIC_BASE_EN) != 0 && (base & APIC_BASE_EXTD) != 0) {
+        panic(
+            "The processor with APIC ID %#x cannot run the guest: its local APIC is in x2APIC "
+            "mode, where the others run in xAPIC mode\n",
+            this_cpu()->apic_id
+        );
+    }
     if ((base & APIC_BASE_EN) == 0) {
         base = (base | APIC_BASE_EN) & ~APIC_BASE_EXTD;
         wrmsr(MSR_IA32_APIC_BASE, base);
