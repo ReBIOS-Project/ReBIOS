@@ -843,13 +843,13 @@ struct cpuid_regs cpuid_guest(struct vcpu *v, uint32_t leaf, uint32_t subleaf) {
                 r.ecx |= cpuid(leaf, 0).ecx & CPUID_80000001_ECX_NODE_ID;
             }
             // SVM where the guest gets it.
-            if (nsvm_enabled) {
+            if (nsvm_offered()) {
                 r.ecx |= CPUID_80000001_ECX_SVM;
             }
             break;
         }
         case 0x8000000a: {
-            if (nsvm_enabled) {
+            if (nsvm_offered()) {
                 r = nsvm_cpuid();
             }
             break;

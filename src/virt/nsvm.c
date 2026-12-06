@@ -288,100 +288,143 @@ struct nsvm {
 static void avic_leave(struct nsvm *n);
 static bool avic_doorbell(uint64_t value);
 
-bool nsvm_enabled;
-// MAXPHYADDR, and the processor's number of ASIDs, the first two of which are
-// the host's and the guest's own: the guest's ASID n is the processor's n + 1.
-static unsigned int phys_width;
-static uint32_t nasid;
+// What the guest's SVM has on a processor, from the processor's own: each
+// processor has its own, as a hybrid processor's cores may differ.
+struct nsvm_caps {
+    // MAXPHYADDR, and the processor's number of ASIDs, the first two of which
+    // are the host's and the guest's own: the guest's ASID n is the
+    // processor's n + 1.
+    unsigned int phys_width;
+    uint32_t nasid;
+    // The largest pages NPT02 maps: 2 MiB, or 1 GiB.
+    size_t npt02_level_max;
+    // The DebugCtl bits a guest's guest's last branch records may have: LBR,
+    // BTF, and BLCKDB with bus lock traps (APM 24593 rev. 3.46, 13.1.1.6).
+    uint64_t debugctl_bits;
+    // Whether the processor has read-only guest page tables, page modification
+    // logging, GMET, the TSC ratio MSR, the idle HLT intercept, and the bus
+    // lock threshold, SSSCheck, which takes the host's EFER.NXE (APM 24593
+    // rev. 3.46, 15.25.15), Paging-Write, Verify Paging-Write, GAAT, PMC
+    // virtualisation, and guest PMC event filtering.
+    bool rogpt;
+    bool pml;
+    bool gmet;
+    bool ssscheck;
+    bool paging_write;
+    bool verify_paging_write;
+    bool gaat;
+    // INVLPGB's nested translations, where the processor has them and TlbiCtl,
+    // for the TLBSYNC intercept.
+    bool invlpgb_nested;
+    bool pmc_virt;
+    bool pmc_filter;
+    bool tsc_scaling;
+    bool idle_hlt;
+    bool bus_lock_threshold;
+    // The processor's AVIC, x2AVIC, and x2AVIC's 4096 IDs (APM 24594 rev.
+    // 3.39, E.4.9).
+    bool avic;
+    bool x2avic;
+    bool x2avic_ext;
+};
+
+// The processor's own, none at all where the guest has no SVM of its own on
+// it.
+static const struct nsvm_caps *nc(void) {
+    static const struct nsvm_caps none;
+    const struct nsvm_caps *c = this_cpu()->nsvm;
+    return c != NULL ? c : &none;
+}
+
 // VMCB02's I/O permission map, which takes every port, for the hypervisor to
 // tell the guest's from its own.
 static uint8_t *iopm02;
 // How many vCPUs have the guest's EFER.SVME set.
 static _Atomic(size_t) svm_count;
-// The NPT02 tables each vCPU may have, of the heap's part for them, and the
-// largest pages they map: 2 MiB, or 1 GiB.
+// The NPT02 tables each vCPU may have, of the heap's part for them.
 static size_t npt02_budget;
-static size_t npt02_level_max;
-// The DebugCtl bits a guest's guest's last branch records may have: LBR, BTF,
-// and BLCKDB with bus lock traps (APM 24593 rev. 3.46, 13.1.1.6).
-static uint64_t debugctl_bits;
-// Whether the processor has read-only guest page tables, page modification
-// logging, GMET, the TSC ratio MSR, the idle HLT intercept, and the bus lock
-// threshold, SSSCheck, which takes the host's EFER.NXE (APM 24593 rev. 3.46,
-// 15.25.15), Paging-Write, Verify Paging-Write, GAAT, PMC virtualisation, and
-// guest PMC event filtering.
-static bool rogpt;
-static bool pml;
-static bool gmet;
-static bool ssscheck;
-static bool paging_write;
-static bool verify_paging_write;
-static bool gaat;
-// INVLPGB's nested translations, where the processor has them and TlbiCtl, for
-// the TLBSYNC intercept, and the flushes of the guest's that its INVLPGBs
-// asked for.
-static bool invlpgb_nested;
+// The flushes of the guest's that its INVLPGBs asked for, for the TLBSYNC
+// intercept.
 static _Atomic(uint64_t) nested_flushes;
-static bool pmc_virt;
-static bool pmc_filter;
-static bool tsc_scaling;
-static bool idle_hlt;
-static bool bus_lock_threshold;
-// The processor's AVIC, x2AVIC, and x2AVIC's 4096 IDs (APM 24594 rev. 3.39,
-// E.4.9).
-static bool avic;
-static bool x2avic;
-static bool x2avic_ext;
 // What NPT02 maps the guest's guest's local APIC page to under xAVIC where the
 // guest's nested page tables map it to no RAM: any page does, as AVIC takes
 // the accesses to the backing page instead (APM 24593 rev. 3.46, 15.29.2).
 static uint8_t *avic_apic_page;
+// The shadows of the guest's physical APIC ID tables, which the AVIC of any
+// processor may read: their pages, for as many entries as any processor has,
+// and the largest host APIC ID their entries and doorbells may name, which
+// every processor's takes.
+static size_t avic_table_pages = 1;
+static uint64_t avic_host_id_last = SVM_AVIC_ENTRY_HOST_ID;
 
 void nsvm_init(void) {
     if (virt_vmx) {
         return;
     }
-    nasid = cpuid(0x8000000a, 0).ebx;
-    // The guest needs an ASID of its own and one for a guest of its own.
-    if (nasid < 3) {
-        printf("Too few ASIDs for nested SVM\n");
+    npt02_budget = core_handoff->nested_heap_size / PAGE_SIZE / smp_cpu_count();
+    nsvm_cpu_init(this_cpu());
+    if (nsvm_offered()) {
+        printf("Nested SVM for the guest\n");
+    }
+}
+
+void nsvm_cpu_init(struct cpu *cpu) {
+    if (virt_vmx) {
         return;
     }
-    nsvm_enabled = true;
-    phys_width = cpuid(0x80000008, 0).eax & 0xff;
-    npt02_budget = core_handoff->nested_heap_size / PAGE_SIZE / smp_cpu_count();
-    npt02_level_max = svm_huge_pages() ? 2 : 1;
-    rogpt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_ROGPT) != 0;
-    gmet = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_GMET) != 0;
-    ssscheck = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_SSSCHECK) != 0
-            && (rdmsr(MSR_EFER) & EFER_NXE) != 0;
-    tsc_scaling = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_TSC_RATIO) != 0;
-    idle_hlt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_IDLE_HLT) != 0;
-    bus_lock_threshold = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_BUS_LOCK_THRESHOLD) != 0;
-    pml = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PML) != 0;
-    paging_write = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PW) != 0;
-    verify_paging_write = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_VPW) != 0;
-    gaat = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_GAAT) != 0;
+    uint32_t nasid = cpuid(0x8000000a, 0).ebx;
+    // The guest needs an ASID of its own and one for a guest of its own.
+    if (nasid < 3) {
+        printf("Too few ASIDs for nested SVM on the processor with APIC ID %#x\n", cpu->apic_id);
+        return;
+    }
+    struct nsvm_caps *c = kmalloc(sizeof(struct nsvm_caps));
+    *c = (struct nsvm_caps){ .nasid = nasid };
+    c->phys_width = cpuid(0x80000008, 0).eax & 0xff;
+    c->npt02_level_max = svm_huge_pages() ? 2 : 1;
+    c->rogpt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_ROGPT) != 0;
+    c->gmet = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_GMET) != 0;
+    c->ssscheck = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_SSSCHECK) != 0
+               && (rdmsr(MSR_EFER) & EFER_NXE) != 0;
+    c->tsc_scaling = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_TSC_RATIO) != 0;
+    c->idle_hlt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_IDLE_HLT) != 0;
+    c->bus_lock_threshold = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_BUS_LOCK_THRESHOLD) != 0;
+    c->pml = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PML) != 0;
+    c->paging_write = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PW) != 0;
+    c->verify_paging_write = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_VPW) != 0;
+    c->gaat = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_GAAT) != 0;
     uint32_t sizes = cpuid(0x80000008, 0).ebx;
-    invlpgb_nested = svm_caps()->tlbictl && (sizes & CPUID_80000008_EBX_INVLPGB) != 0
-                  && (sizes & CPUID_80000008_EBX_INVLPGB_NESTED) != 0;
-    pmc_virt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_PMC_VIRT) != 0;
-    pmc_filter = pmc_virt && (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PMC_FILTER) != 0;
-    avic = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_AVIC) != 0;
-    x2avic = avic && (cpuid(0x8000000a, 0).edx & SVM_FEATURE_X2AVIC) != 0;
-    x2avic_ext = x2avic && (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_X2AVIC_EXT) != 0;
-    if (avic) {
+    c->invlpgb_nested = svm_caps()->tlbictl && (sizes & CPUID_80000008_EBX_INVLPGB) != 0
+                     && (sizes & CPUID_80000008_EBX_INVLPGB_NESTED) != 0;
+    c->pmc_virt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_PMC_VIRT) != 0;
+    c->pmc_filter = c->pmc_virt && (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PMC_FILTER) != 0;
+    c->avic = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_AVIC) != 0;
+    c->x2avic = c->avic && (cpuid(0x8000000a, 0).edx & SVM_FEATURE_X2AVIC) != 0;
+    c->x2avic_ext = c->x2avic && (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_X2AVIC_EXT) != 0;
+    if (c->avic && avic_apic_page == NULL) {
         avic_apic_page = page_alloc(1);
     }
-    debugctl_bits = DEBUGCTL_LBR | DEBUGCTL_BTF
-                  | ((cpuid(7, 0).ecx & CPUID_7_0_ECX_BUSLOCKTRAP) != 0 ? DEBUGCTL_BLCKDB : 0);
-    iopm02 = page_alloc(IOPM_SIZE / PAGE_SIZE);
-    memset(iopm02, 0xff, IOPM_SIZE);
-    printf("Nested SVM for the guest\n");
+    if (c->x2avic_ext) {
+        avic_table_pages = AVIC_TABLE_PAGES;
+    }
+    if (c->avic && !c->x2avic) {
+        avic_host_id_last = AVIC_LAST;
+    }
+    c->debugctl_bits = DEBUGCTL_LBR | DEBUGCTL_BTF
+                     | ((cpuid(7, 0).ecx & CPUID_7_0_ECX_BUSLOCKTRAP) != 0 ? DEBUGCTL_BLCKDB : 0);
+    if (iopm02 == NULL) {
+        iopm02 = page_alloc(IOPM_SIZE / PAGE_SIZE);
+        memset(iopm02, 0xff, IOPM_SIZE);
+    }
+    cpu->nsvm = c;
+}
+
+bool nsvm_offered(void) {
+    return this_cpu()->nsvm != NULL;
 }
 
 void nsvm_vcpu_init(struct vcpu *v) {
-    if (!nsvm_enabled) {
+    if (!nsvm_offered()) {
         return;
     }
     struct nsvm *n = kmalloc(sizeof(struct nsvm));
@@ -398,7 +441,7 @@ void nsvm_vcpu_init(struct vcpu *v) {
     n->vmcb02 = page_alloc(1);
     n->vmcb02_pa = (uintptr_t)n->vmcb02;
     n->msrpm02 = page_alloc(MSRPM_SIZE / PAGE_SIZE);
-    n->invlpga_asids = page_alloc(page_count((nasid + 63) / 64 * sizeof(uint64_t)));
+    n->invlpga_asids = page_alloc(page_count((nc()->nasid + 63) / 64 * sizeof(uint64_t)));
     v->nsvm = n;
 }
 
@@ -430,7 +473,7 @@ void nsvm_vcpu_power_on(struct vcpu *v) {
     npt02_drop_all(n);
     spec_ctrl_switch(n, false);
     avic_leave(n);
-    size_t asids = page_count((nasid + 63) / 64 * sizeof(uint64_t));
+    size_t asids = page_count((nc()->nasid + 63) / 64 * sizeof(uint64_t));
     memset(n->invlpga_asids, 0, asids * PAGE_SIZE);
     *n = (struct nsvm){
         .gif = true,
@@ -451,7 +494,7 @@ void nsvm_vcpu_power_on(struct vcpu *v) {
 }
 
 static bool valid_page(uint64_t address) {
-    return (address & 0xfff) == 0 && (address >> phys_width) == 0;
+    return (address & 0xfff) == 0 && (address >> nc()->phys_width) == 0;
 }
 
 // Whether the guest has shadow stacks, whose state VMCBs hold.
@@ -576,6 +619,7 @@ bool nsvm_in_l2(struct vcpu *v) {
 // holds on every processor, where the hypervisor takes the #GP that stands in
 // for it (svm.c).
 struct cpuid_regs nsvm_cpuid(void) {
+    const struct nsvm_caps *caps = nc();
     struct cpuid_regs svm = cpuid(0x8000000a, 0);
     uint32_t features = SVM_FEATURE_NP | SVM_FEATURE_NRIPS
                       | SVM_FEATURE_PMC_VIRT | SVM_FEATURE_VMCB_CLEAN
@@ -586,12 +630,12 @@ struct cpuid_regs nsvm_cpuid(void) {
                       | SVM_FEATURE_GMET | SVM_FEATURE_TSC_RATIO
                       | SVM_FEATURE_SVML | SVM_FEATURE_IDLE_HLT
                       | SVM_FEATURE_BUS_LOCK_THRESHOLD | SVM_FEATURE_HOST_MCE_OVERRIDE
-                      | SVM_FEATURE_V_SPEC_CTRL | (ssscheck ? SVM_FEATURE_SSSCHECK : 0)
+                      | SVM_FEATURE_V_SPEC_CTRL | (caps->ssscheck ? SVM_FEATURE_SSSCHECK : 0)
                       | (svm_caps()->vls ? SVM_FEATURE_VLS : 0) | SVM_FEATURE_AVIC
                       | (svm_caps()->vnmi ? SVM_FEATURE_VNMI : 0) | SVM_FEATURE_X2AVIC
                       | SVM_FEATURE_EXT_LVT_AVIC_ACCESS;
     return (struct cpuid_regs){
-        svm.eax & (0xff | (gaat ? CPUID_8000000A_EAX_GAAT_PREFIX : 0)), nasid - 1,
+        svm.eax & (0xff | (caps->gaat ? CPUID_8000000A_EAX_GAAT_PREFIX : 0)), caps->nasid - 1,
         svm.ecx & (CPUID_8000000A_ECX_PML | CPUID_8000000A_ECX_PW
                  | CPUID_8000000A_ECX_VPW | CPUID_8000000A_ECX_GAAT
                  | CPUID_8000000A_ECX_PMC_FILTER | CPUID_8000000A_ECX_X2AVIC_EXT),
@@ -624,7 +668,7 @@ uint64_t nsvm_tsc(struct vcpu *v, uint64_t raw) {
 
 void nsvm_load_tsc_ratio(struct vcpu *v) {
     struct nsvm *n = v->nsvm;
-    if (n == NULL || !tsc_scaling) {
+    if (n == NULL || !nc()->tsc_scaling) {
         return;
     }
     uint64_t ratio = n->in_l2 ? n->tsc_ratio : TSC_RATIO_ONE;
@@ -635,6 +679,7 @@ void nsvm_load_tsc_ratio(struct vcpu *v) {
 }
 
 bool nsvm_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
+    const struct nsvm_caps *caps = nc();
     struct nsvm *n = v->nsvm;
     *fault = false;
     if (n == NULL) {
@@ -653,12 +698,12 @@ bool nsvm_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
         *value = n->hsave;
         return true;
     }
-    if (msr == MSR_TSC_RATIO && tsc_scaling) {
+    if (msr == MSR_TSC_RATIO && caps->tsc_scaling) {
         *value = n->tsc_ratio;
         return true;
     }
     // AVIC's doorbell is write-only (APM 24593 rev. 3.46, 15.29.8.2).
-    if (msr == SVM_AVIC_DOORBELL && avic) {
+    if (msr == SVM_AVIC_DOORBELL && caps->avic) {
         *fault = true;
         return true;
     }
@@ -668,6 +713,7 @@ bool nsvm_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
 // APM 24593 rev. 3.46, 15.30.1 and 15.30.4. Nothing reads the host save area,
 // which the processor may leave unused.
 bool nsvm_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
+    const struct nsvm_caps *caps = nc();
     struct nsvm *n = v->nsvm;
     *fault = false;
     if (n == NULL) {
@@ -703,14 +749,14 @@ bool nsvm_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
         }
         return true;
     }
-    if (msr == MSR_TSC_RATIO && tsc_scaling) {
+    if (msr == MSR_TSC_RATIO && caps->tsc_scaling) {
         *fault = (value & ~TSC_RATIO_DEFINED) != 0;
         if (!*fault) {
             n->tsc_ratio = value;
         }
         return true;
     }
-    if (msr == SVM_AVIC_DOORBELL && avic) {
+    if (msr == SVM_AVIC_DOORBELL && caps->avic) {
         *fault = !avic_doorbell(value);
         return true;
     }
@@ -901,7 +947,7 @@ static void exit_to_l1(
                | (virq & SVM_VINTR_IRQ);
     c12->interrupt_shadow = (c12->interrupt_shadow & ~SVM_INTERRUPT_SHADOW)
                           | (c02->interrupt_shadow & SVM_INTERRUPT_SHADOW);
-    if (bus_lock_threshold) {
+    if (nc()->bus_lock_threshold) {
         c12->bus_lock_counter = c02->bus_lock_counter;
     }
     c12->exitcode = code;
@@ -1005,7 +1051,7 @@ static bool injection_valid(uint64_t event, bool fred) {
 // A permission map's last byte is below the maximum physical address, which is
 // the last one MAXPHYADDR has (APM 24593 rev. 3.46, 15.10.1 and 15.11).
 static bool table_fits(uint64_t base, size_t size) {
-    return (page_down(base) + size) >> phys_width == 0;
+    return (page_down(base) + size) >> nc()->phys_width == 0;
 }
 
 static bool avic_pages_logged;
@@ -1017,7 +1063,7 @@ static bool avic_valid(const struct vmcb_control *c, bool x2) {
     uint64_t last = c->avic_physical_table & SVM_AVIC_PHYSICAL_LAST;
     uint64_t limit = AVIC_LAST;
     if (x2) {
-        limit = x2avic_ext ? X2AVIC_EXT_LAST : X2AVIC_LAST;
+        limit = nc()->x2avic_ext ? X2AVIC_EXT_LAST : X2AVIC_LAST;
     }
     size_t pages = last / (PAGE_SIZE / 8) + 1;
     if (last > limit
@@ -1040,11 +1086,12 @@ static bool avic_valid(const struct vmcb_control *c, bool x2) {
 // leaves them open (nested.c, nested_vmcb_check_controls() and
 // nested_vmcb_check_save()).
 static bool vmcb12_valid(struct vcpu *v, const struct vmcb *vmcb12) {
+    const struct nsvm_caps *caps = nc();
     const struct vmcb_control *c = &vmcb12->control;
     const struct vmcb_save *s = &vmcb12->save;
     if ((c->intercept_misc2 & SVM_INTERCEPT_VMRUN) == 0
      || c->guest_asid == 0
-     || c->guest_asid >= nasid - 1
+     || c->guest_asid >= caps->nasid - 1
      || !table_fits(c->msrpm_base_pa, MSRPM_SIZE)
      || !table_fits(c->iopm_base_pa, IOPM_USED)
      || !injection_valid(c->eventinj, (s->cr4 & CR4_FRED) != 0)) {
@@ -1098,32 +1145,33 @@ static bool vmcb12_valid(struct vcpu *v, const struct vmcb *vmcb12) {
     // (APM 24593 rev. 3.46, 15.25.3 and 15.25.4).
     bool npt = (c->np_enable & SVM_NP_ENABLE) != 0;
     if (npt
-     && ((v->vmcb->save.cr0 & CR0_PG) == 0 || (c->n_cr3 >> phys_width) != 0
+     && ((v->vmcb->save.cr0 & CR0_PG) == 0 || (c->n_cr3 >> caps->phys_width) != 0
       || !x86_pat_valid(s->g_pat))) {
         return false;
     }
     // SSSCheck needs nested paging (15.25.15), and Paging-Write and Verify
     // Paging-Write need it and the guest in 64-bit mode (15.25.6.2 and
     // 15.25.6.3).
-    if (ssscheck && !npt && (c->np_enable & SVM_NP_SSS) != 0) {
+    if (caps->ssscheck && !npt && (c->np_enable & SVM_NP_SSS) != 0) {
         return false;
     }
-    uint64_t pws = (paging_write ? SVM_NP_PW : 0) | (verify_paging_write ? SVM_NP_VPW : 0);
+    uint64_t pws = (caps->paging_write ? SVM_NP_PW : 0)
+                 | (caps->verify_paging_write ? SVM_NP_VPW : 0);
     bool long_mode = (v->vmcb->save.efer & EFER_LMA) != 0
                   && (v->vmcb->save.cs.attrib & VCPU_SEG_L) != 0;
     if ((c->np_enable & pws) != 0 && (!npt || !long_mode)) {
         return false;
     }
     // So does GAAT, with a valid pointer (15.40.3).
-    bool gaat_on = gaat && (c->np_enable & SVM_NP_GAAT) != 0;
+    bool gaat_on = caps->gaat && (c->np_enable & SVM_NP_GAAT) != 0;
     if (gaat_on && (!npt || !long_mode || (c->gaat_pointer & GAAT_POINTER_RESERVED) != 0)) {
         return false;
     }
     // x2AVIC needs AVIC, and AVIC nested paging, its pointers within the
     // physical address width, and its physical table's last index within its
     // mode's (15.29.4.1 and 15.29.4.3).
-    bool avic_on = avic && (c->vintr & SVM_VINTR_AVIC) != 0;
-    bool x2avic_on = x2avic && (c->vintr & SVM_VINTR_X2AVIC) != 0;
+    bool avic_on = caps->avic && (c->vintr & SVM_VINTR_AVIC) != 0;
+    bool x2avic_on = caps->x2avic && (c->vintr & SVM_VINTR_X2AVIC) != 0;
     if (x2avic_on && !avic_on) {
         return false;
     }
@@ -1131,7 +1179,7 @@ static bool vmcb12_valid(struct vcpu *v, const struct vmcb *vmcb12) {
         return false;
     }
     if ((s->efer & EFER_LME) != 0 && (s->cr0 & CR0_PG) != 0) {
-        if ((s->cr4 & CR4_PAE) == 0 || (s->cr0 & CR0_PE) == 0 || (s->cr3 >> phys_width) != 0
+        if ((s->cr4 & CR4_PAE) == 0 || (s->cr0 & CR0_PE) == 0 || (s->cr3 >> caps->phys_width) != 0
          || ((s->cs.attrib & VCPU_SEG_L) != 0 && (s->cs.attrib & VCPU_SEG_DB) != 0)) {
             return false;
         }
@@ -1544,6 +1592,7 @@ static uint64_t npt02_leaf(
 // but for the page behind the local APICs' pages, which the hypervisor's
 // emulation gives a meaning. Returns the leaf it made, or 0.
 static uint64_t npt02_fill(struct nsvm *n, uintptr_t gpa, const struct npt12_walk *w) {
+    const struct nsvm_caps *caps = nc();
     uintptr_t hpa;
     uint32_t prot;
     uint8_t memtype;
@@ -1566,8 +1615,8 @@ static uint64_t npt02_fill(struct nsvm *n, uintptr_t gpa, const struct npt12_wal
     if (level > w->level) {
         level = w->level;
     }
-    if (level > npt02_level_max) {
-        level = npt02_level_max;
+    if (level > caps->npt02_level_max) {
+        level = caps->npt02_level_max;
     }
     if (n->npt02_pages + 3 > npt02_budget) {
         npt02_drop_all(n);
@@ -1626,10 +1675,6 @@ static struct spinlock avic_lock;
 static struct avic_table *avic_tables;
 static bool avic_memory_logged;
 
-static size_t avic_pages(void) {
-    return x2avic_ext ? AVIC_TABLE_PAGES : 1;
-}
-
 // The guest's entry of its table, as the processor reads it, else 0 where its
 // page is not RAM.
 static uint64_t avic_entry12(const struct avic_table *t, size_t index) {
@@ -1642,10 +1687,10 @@ static uint64_t avic_entry12(const struct avic_table *t, size_t index) {
     );
 }
 
-// Whether the processor's APIC ID fits the shadow's entries, and its doorbells
-// before x2AVIC (APM 24593 rev. 3.46, Figure 15-22).
+// Whether the processor's APIC ID fits the shadows' entries, and the doorbells
+// (APM 24593 rev. 3.46, Figure 15-22).
 static bool avic_id_fits(const struct cpu *cpu) {
-    return cpu->apic_id <= (x2avic ? SVM_AVIC_ENTRY_HOST_ID : AVIC_LAST);
+    return cpu->apic_id <= avic_host_id_last;
 }
 
 // The processor whose vCPU's guest's guest runs with a backing page, else
@@ -1724,14 +1769,14 @@ static struct avic_table *avic_table_for(uint64_t table12) {
         panic("No shadow physical APIC ID table is free\n");
     }
     if (spare->entries == NULL) {
-        spare->entries = page_alloc(avic_pages());
-        spare->seen12 = page_alloc(avic_pages());
+        spare->entries = page_alloc(avic_table_pages);
+        spare->seen12 = page_alloc(avic_table_pages);
     }
-    memset(spare->entries, 0, avic_pages() * PAGE_SIZE);
-    memset(spare->seen12, 0, avic_pages() * PAGE_SIZE);
+    memset(spare->entries, 0, avic_table_pages * PAGE_SIZE);
+    memset(spare->seen12, 0, avic_table_pages * PAGE_SIZE);
     spare->used = true;
     spare->table12 = table12;
-    for (size_t i = 0; i < avic_pages(); i++) {
+    for (size_t i = 0; i < avic_table_pages; i++) {
         spare->pages12[i] = guest_mem_page(table12 + i * PAGE_SIZE);
     }
     return spare;
@@ -1961,7 +2006,7 @@ static bool avic_ipi(struct vcpu *v, struct nsvm *n, uint64_t info1, uint64_t in
 // The guest's doorbell, to a processor whose vCPU's guest's guest runs with
 // AVIC; at others it does nothing, as on those that run no guest (15.29.8.2).
 static bool avic_doorbell(uint64_t value) {
-    if ((value & ~(x2avic ? SVM_AVIC_ENTRY_HOST_ID : AVIC_LAST)) != 0) {
+    if ((value & ~(nc()->x2avic ? SVM_AVIC_ENTRY_HOST_ID : AVIC_LAST)) != 0) {
         return false;
     }
     struct cpu *cpu = smp_cpu_by_apic_id((uint32_t)value);
@@ -1976,6 +2021,7 @@ static bool avic_doorbell(uint64_t value) {
 // rev. 3.39, VMRUN): the guest's guest runs on the hypervisor's nested page
 // tables, in the processor's ASID one past VMCB12's.
 static void prepare_vmcb02(struct nsvm *n) {
+    const struct nsvm_caps *caps = nc();
     const struct vmcb_control *c12 = &n->copy.control;
     const struct vmcb_save *s12 = &n->copy.save;
     const struct vmcb *vmcb01 = n->vmcb01;
@@ -1990,8 +2036,8 @@ static void prepare_vmcb02(struct nsvm *n) {
     uint32_t invlpgb = n->vmcb01->control.intercept_misc3 & SVM_INTERCEPT_INVLPGB;
     n->intercepts[5] &= (invlpgb != 0 ? SVM_INTERCEPT_INVLPGB | SVM_INTERCEPT_INVLPGB_ILLEGAL : 0)
                       | (svm_caps()->tlbictl ? SVM_INTERCEPT_TLBSYNC : 0)
-                      | (idle_hlt ? SVM_INTERCEPT_IDLE_HLT : 0)
-                      | (bus_lock_threshold ? SVM_INTERCEPT_BUS_LOCK : 0)
+                      | (caps->idle_hlt ? SVM_INTERCEPT_IDLE_HLT : 0)
+                      | (caps->bus_lock_threshold ? SVM_INTERCEPT_BUS_LOCK : 0)
                       | SVM_INTERCEPT_INVPCID;
     n->vintr12 = c12->vintr;
     n->window = false;
@@ -2005,8 +2051,8 @@ static void prepare_vmcb02(struct nsvm *n) {
             && (vmcb01->save.cs.attrib & VCPU_SEG_L) != 0;
     n->vls12_refused = vls && !n->vls12;
     n->fred12 = vcpu_fred() && (c12->virt_ext & SVM_VIRT_EXT_FRED) != 0;
-    n->avic12 = avic && (c12->vintr & SVM_VINTR_AVIC) != 0;
-    n->x2avic12 = n->avic12 && x2avic && (c12->vintr & SVM_VINTR_X2AVIC) != 0;
+    n->avic12 = caps->avic && (c12->vintr & SVM_VINTR_AVIC) != 0;
+    n->x2avic12 = n->avic12 && caps->x2avic && (c12->vintr & SVM_VINTR_X2AVIC) != 0;
     // Without xAVIC, or with the page elsewhere, NPT02's mapping of the local
     // APIC's page to avic_apic_page goes.
     uint64_t apic = n->avic12 && !n->x2avic12 ? page_down(c12->avic_apic_bar) : 1;
@@ -2022,7 +2068,7 @@ static void prepare_vmcb02(struct nsvm *n) {
     c->pause_filter_count = c12->pause_filter_count;
     // The count of the guest's bus lock threshold, which the processor takes
     // at VMRUN and writes back at #VMEXIT (APM 24593 rev. 3.46, 15.14.5).
-    if (bus_lock_threshold) {
+    if (caps->bus_lock_threshold) {
         c->bus_lock_counter = c12->bus_lock_counter;
     }
     c->iopm_base_pa = (uintptr_t)iopm02;
@@ -2040,11 +2086,11 @@ static void prepare_vmcb02(struct nsvm *n) {
         c->tlb_control = flush;
     }
     n->npt = (c12->np_enable & SVM_NP_ENABLE) != 0;
-    n->gmet = gmet && n->npt && (c12->np_enable & SVM_NP_GMET) != 0;
+    n->gmet = caps->gmet && n->npt && (c12->np_enable & SVM_NP_GMET) != 0;
     n->sss = false;
-    n->pw = paging_write && n->npt && (c12->np_enable & SVM_NP_PW) != 0;
-    n->vpw = verify_paging_write && n->npt && (c12->np_enable & SVM_NP_VPW) != 0;
-    n->gaat = gaat && n->npt && (c12->np_enable & SVM_NP_GAAT) != 0;
+    n->pw = caps->paging_write && n->npt && (c12->np_enable & SVM_NP_PW) != 0;
+    n->vpw = caps->verify_paging_write && n->npt && (c12->np_enable & SVM_NP_VPW) != 0;
+    n->gaat = caps->gaat && n->npt && (c12->np_enable & SVM_NP_GAAT) != 0;
     c->gaat_pointer = n->gaat ? c12->gaat_pointer : 0;
     c->gaat_prefix_width = n->gaat ? c12->gaat_prefix_width : 0;
     // The predictor's entries from the guest are the guest's guest's to have
@@ -2085,12 +2131,12 @@ static void prepare_vmcb02(struct nsvm *n) {
             n->npt_levels = 5;
         }
         n->npt_nx = (s01->efer & EFER_NXE) != 0;
-        n->sss = ssscheck && (c12->np_enable & SVM_NP_SSS) != 0 && n->npt_wide && n->npt_nx;
+        n->sss = caps->ssscheck && (c12->np_enable & SVM_NP_SSS) != 0 && n->npt_wide && n->npt_nx;
         n->npt_pse = (s01->cr4 & CR4_PSE) != 0;
         n->npt_smep = (s01->cr4 & CR4_SMEP) != 0;
         n->npt_pat = s01->g_pat;
-        n->rogpt = rogpt && (c12->np_enable & SVM_NP_ROGPT) != 0;
-        n->pml = pml && (c12->np_enable & SVM_NP_PML) != 0;
+        n->rogpt = caps->rogpt && (c12->np_enable & SVM_NP_ROGPT) != 0;
+        n->pml = caps->pml && (c12->np_enable & SVM_NP_PML) != 0;
         n->pml_base = c12->pml_base;
         n->pml_index = c12->pml_index;
         if (n->rogpt) {
@@ -2137,8 +2183,8 @@ static void prepare_vmcb02(struct nsvm *n) {
     c->nrip = svm_caps()->nrips ? c12->nrip : s12->rip;
     // VMCB12's PMC virtualisation and its event filtering, where the processor
     // has them.
-    n->pmc = pmc_virt && (c12->virt_ext & SVM_VIRT_EXT_PMC) != 0;
-    n->pmc_filter = n->pmc && pmc_filter && (c12->virt_ext & SVM_VIRT_EXT_PMC_FILTER) != 0;
+    n->pmc = caps->pmc_virt && (c12->virt_ext & SVM_VIRT_EXT_PMC) != 0;
+    n->pmc_filter = n->pmc && caps->pmc_filter && (c12->virt_ext & SVM_VIRT_EXT_PMC_FILTER) != 0;
     c->virt_ext = vmcb01->control.virt_ext | (n->pmc ? SVM_VIRT_EXT_PMC : 0)
                 | (n->pmc_filter ? SVM_VIRT_EXT_PMC_FILTER : 0);
     if (n->pmc_filter) {
@@ -2187,7 +2233,7 @@ static void prepare_vmcb02(struct nsvm *n) {
     n->lbrv = svm_caps()->lbr_virtualisation && (c12->virt_ext & SVM_VIRT_EXT_LBR) != 0;
     copy_lbrs(s, n->lbrv ? s12 : &vmcb01->save);
     if (n->lbrv) {
-        s->dbgctl &= debugctl_bits;
+        s->dbgctl &= caps->debugctl_bits;
     }
     copy_shared_state(vmcb02, vmcb01, !n->fred12);
     if (n->fred12) {
@@ -2315,7 +2361,7 @@ static void invlpga(struct vcpu *v) {
     uint32_t asid = (uint32_t)v->gprs.rcx;
     if (asid == 0) {
         svm_flush_guest_tlb(v);
-    } else if (asid < nasid - 1) {
+    } else if (asid < nc()->nasid - 1) {
         v->nsvm->invlpga_asids[asid / 64] |= (uint64_t)1 << (asid % 64);
     }
     vcpu_advance(v, insn.length);
@@ -2332,7 +2378,7 @@ bool nsvm_tlbi_enabled(struct vcpu *v) {
 // An ASID needs EFER.SVME, and one the processor has (APM 24594 rev. 3.39,
 // INVLPGB).
 uint32_t nsvm_invlpgb_asids(struct vcpu *v) {
-    return nsvm_svme(v) ? nasid - 1 : 1;
+    return nsvm_svme(v) ? nc()->nasid - 1 : 1;
 }
 
 bool nsvm_invlpgb_illegal(struct vcpu *v) {
@@ -2942,7 +2988,7 @@ static void nested_flush_catch_up(struct nsvm *n) {
 }
 
 bool nsvm_invlpgb_nested(void) {
-    return invlpgb_nested;
+    return nc()->invlpgb_nested;
 }
 
 // An INVLPGB of the guest's that includes nested translations drops what its

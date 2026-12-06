@@ -22,12 +22,14 @@
 #include <stdint.h>
 #include <sys/x86.h>
 
+struct cpu;
 struct vcpu;
 
-// Whether the guest gets SVM of its own.
-extern bool nsvm_enabled;
-
 void nsvm_init(void);
+// What the guest's SVM has on the processor, read on it.
+void nsvm_cpu_init(struct cpu *cpu);
+// Whether the guest gets SVM of its own on the processor.
+bool nsvm_offered(void);
 void nsvm_vcpu_init(struct vcpu *v);
 // The vCPU's nested state as at power-on, what it allocated kept.
 void nsvm_vcpu_power_on(struct vcpu *v);
