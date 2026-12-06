@@ -29,6 +29,10 @@
 
 static struct io_handler handlers[MAX_IO_HANDLERS];
 static size_t handler_count;
+// The handler of each port below LEGACY_PORTS, one past its index, or 0: the
+// first registered for the port, as the search above them finds, at once for
+// the ports most exits are for.
+static uint8_t legacy_handlers[LEGACY_PORTS];
 // The ports io_block() keeps from the guest, whatever gives them.
 static uint8_t denied[PORTS / 8];
 // How many of what the guest gets have each port below 1000h.
@@ -43,6 +47,12 @@ void io_register(const struct io_handler *handler) {
         panic("Too many I/O handlers\n");
     }
     handlers[handler_count++] = *handler;
+    for (size_t port = handler->base; port < LEGACY_PORTS && port - handler->base < handler->count;
+         port++) {
+        if (legacy_handlers[port] == 0) {
+            legacy_handlers[port] = (uint8_t)handler_count;
+        }
+    }
     virt_intercept_io(handler->base, handler->count, true);
 }
 
@@ -215,6 +225,10 @@ void io_unwatch(uint16_t base, size_t count) {
 }
 
 static const struct io_handler *handler_for(uint16_t port) {
+    if (port < LEGACY_PORTS) {
+        size_t index = legacy_handlers[port];
+        return index != 0 ? &handlers[index - 1] : NULL;
+    }
     for (size_t i = 0; i < handler_count; i++) {
         const struct io_handler *h = &handlers[i];
         if (port >= h->base && (size_t)(port - h->base) < h->count) {
