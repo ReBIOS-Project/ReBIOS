@@ -132,7 +132,11 @@ void vmx_write_vmcs(uint32_t field, uint64_t value) {
 }
 
 static void cache_flush(struct vmx_vmcs_cache *c) {
-    for (size_t w = 0; w < VMX_CACHE_SLOTS / 64; w++) {
+    uint32_t words = c->dirty_words;
+    c->dirty_words = 0;
+    while (words != 0) {
+        size_t w = (unsigned int)__builtin_ctz(words);
+        words &= words - 1;
         uint64_t dirty = c->dirty[w];
         c->dirty[w] = 0;
         while (dirty != 0) {

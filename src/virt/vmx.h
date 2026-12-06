@@ -606,6 +606,8 @@ struct vmx_vmcs_cache {
     uint64_t values[VMX_CACHE_SLOTS];
     uint64_t valid[VMX_CACHE_SLOTS / 64];
     uint64_t dirty[VMX_CACHE_SLOTS / 64];
+    // Which words of dirty have bits set.
+    uint8_t dirty_words;
 };
 
 // The cache that keeps a field, or NULL: the host state is the hypervisor's
@@ -672,6 +674,7 @@ static inline void vmx_write(uint32_t field, uint64_t value) {
     c->values[slot] = value;
     c->valid[slot / 64] |= bit;
     c->dirty[slot / 64] |= bit;
+    c->dirty_words |= (uint8_t)(1 << slot / 64);
 }
 
 bool vmx_ept_huge_pages(void);
