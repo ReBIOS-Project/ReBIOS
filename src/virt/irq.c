@@ -352,8 +352,9 @@ static uint64_t desired(uint32_t gsi, struct route *r, bool have, uint64_t vrte,
 
 // Level-triggered lines the 8259 path took get a fresh look once the guest is
 // done with them: acknowledged, then unmasked and out of service. If still
-// asserted, they interrupt again when unmasked at the host.
-static void resample(void) {
+// asserted, they interrupt again when unmasked at the host. Whether it lowered
+// any.
+static bool resample(void) {
     uint32_t done = 0;
     for (size_t irq = 0; irq < ISA_IRQS; irq++) {
         if (pic_acknowledged(irq) && !pic_masked(irq) && !pic_in_service(irq)) {
@@ -376,6 +377,7 @@ static void resample(void) {
             pic_set_irq(irq, false);
         }
     }
+    return deasserted != 0;
 }
 
 // Where a line the hypervisor drives reaches the guest: its I/O APIC entry
@@ -407,9 +409,8 @@ static void virtual_deliver(struct route *r, bool have, uint64_t vrte) {
     );
 }
 
-static void update(void) {
-    resample();
-
+// Each line where its owner and the guest's entries now have it.
+static void reroute(void) {
     // The 8259 inputs of the lines that leave the 8259 path asserted.
     uint32_t left = 0;
     struct cpu *was = atomic_load_explicit(&extint_target, memory_order_relaxed);
@@ -476,6 +477,11 @@ static void update(void) {
     if (atomic_load_explicit(&extint_target, memory_order_relaxed) != was) {
         vlapic_extint_moved();
     }
+}
+
+static void update(void) {
+    resample();
+    reroute();
 }
 
 // After the 8259s changed, on any processor.
@@ -1169,6 +1175,8 @@ static void pic_access(
     (void)size;
     uint16_t port = (uint16_t)((uint16_t)(uintptr_t)ctx + offset);
     spinlock_acquire(&lock);
+    bool in_use = pic_in_use();
+    uint16_t elcr = pic_elcr();
     if (in) {
         *value = (*value & ~(uint32_t)0xff) | pic_read(port);
     } else {
@@ -1178,7 +1186,15 @@ static void pic_access(
             pit_tick_ended();
         }
     }
-    update();
+    // The routes depend on the 8259s only through whether software uses them,
+    // the ELCR, and the lines that resample() lowers, and an access changes no
+    // input that the hypervisor drives: one that changes none of these, as an
+    // EOI mostly does, leaves the routes as they are.
+    if (resample() || pic_in_use() != in_use || pic_elcr() != elcr) {
+        reroute();
+    } else {
+        extint_follow(false);
+    }
     spinlock_release(&lock);
     kick_after_update();
 }

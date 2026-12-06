@@ -402,6 +402,10 @@ bool pic_level_triggered(unsigned int irq) {
     return ((chips[irq >> 3].elcr >> (irq & 7)) & 1) != 0;
 }
 
+uint16_t pic_elcr(void) {
+    return (uint16_t)(chips[0].elcr | chips[1].elcr << 8);
+}
+
 bool pic_in_use(void) {
     return chips[0].imr != 0xff;
 }

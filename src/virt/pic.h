@@ -52,6 +52,8 @@ bool pic_in_service(unsigned int irq);
 bool pic_acknowledged(unsigned int irq);
 // Whether the ELCR makes an input level-triggered.
 bool pic_level_triggered(unsigned int irq);
+// Both 8259s' ELCRs, the slave's in the upper byte.
+uint16_t pic_elcr(void);
 // Whether software has unmasked any of the master's inputs since it last
 // masked them all.
 bool pic_in_use(void);
