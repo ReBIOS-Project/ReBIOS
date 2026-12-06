@@ -383,19 +383,18 @@ uint8_t pic_acknowledge(void) {
     return vector;
 }
 
-bool pic_masked(unsigned int irq) {
-    if (irq >= 8 && (chips[0].imr & ((uint32_t)1 << ISA_IRQ_CASCADE)) != 0) {
-        return true;
-    }
-    return ((chips[irq >> 3].imr >> (irq & 7)) & 1) != 0;
-}
-
 bool pic_in_service(unsigned int irq) {
     return ((chips[irq >> 3].isr >> (irq & 7)) & 1) != 0;
 }
 
-bool pic_acknowledged(unsigned int irq) {
-    return ((chips[irq >> 3].acked >> (irq & 7)) & 1) != 0;
+uint16_t pic_served(void) {
+    uint32_t master = chips[0].acked & ~(uint32_t)chips[0].imr & ~(uint32_t)chips[0].isr;
+    uint32_t slave = chips[1].acked & ~(uint32_t)chips[1].imr & ~(uint32_t)chips[1].isr;
+    // The master's mask of the cascade masks every input of the slave.
+    if ((chips[0].imr & ((uint32_t)1 << ISA_IRQ_CASCADE)) != 0) {
+        slave = 0;
+    }
+    return (uint16_t)(master | slave << 8);
 }
 
 bool pic_level_triggered(unsigned int irq) {

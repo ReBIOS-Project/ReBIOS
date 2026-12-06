@@ -46,10 +46,11 @@ bool pic_pulse_irq(unsigned int irq);
 bool pic_output(void);
 uint8_t pic_acknowledge(void);
 
-bool pic_masked(unsigned int irq);
 bool pic_in_service(unsigned int irq);
-// Whether the input was acknowledged since its line last rose.
-bool pic_acknowledged(unsigned int irq);
+// The inputs whose requests software is done with: acknowledged since their
+// lines last rose, then unmasked and out of service. The slave's are in the
+// upper byte.
+uint16_t pic_served(void);
 // Whether the ELCR makes an input level-triggered.
 bool pic_level_triggered(unsigned int irq);
 // Both 8259s' ELCRs, the slave's in the upper byte.

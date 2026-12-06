@@ -147,6 +147,9 @@ static _Atomic(bool) lint0_edge;
 // The processor an unmasked I/O APIC ExtINT entry sends the 8259's interrupts
 // to, if any.
 static _Atomic(struct cpu *) extint_target;
+// The 8259 inputs of the lines that the 8259 path took asserted, and maybe of
+// others, which resample() looks at.
+static uint32_t asserted_inputs;
 
 // The 8259's output, which reaches every processor's LINT0: entries that ask
 // for an NMI or a vector take its rising edges, from low or through a pulse's
@@ -355,23 +358,28 @@ static uint64_t desired(uint32_t gsi, struct route *r, bool have, uint64_t vrte,
 // asserted, they interrupt again when unmasked at the host. Whether it lowered
 // any.
 static bool resample(void) {
-    uint32_t done = 0;
-    for (size_t irq = 0; irq < ISA_IRQS; irq++) {
-        if (pic_acknowledged(irq) && !pic_masked(irq) && !pic_in_service(irq)) {
-            done |= (uint32_t)1 << irq;
-        }
+    uint32_t done = pic_served() & asserted_inputs;
+    if (done == 0) {
+        return false;
     }
     // Lowering an input changes no input's acknowledgement, mask, or service,
     // so one pass over the routes finds every line to lower.
     uint32_t deasserted = 0;
+    uint32_t still = 0;
     for (size_t gsi = 0; gsi < route_count; gsi++) {
         struct route *r = &routes[gsi];
-        bool input_done = r->irq >= 0 && r->irq < ISA_IRQS && (done & (uint32_t)1 << r->irq) != 0;
-        if (input_done && r->asserted && !r->virtual_line) {
+        if (!r->asserted || r->virtual_line) {
+            continue;
+        }
+        uint32_t input = (uint32_t)1 << r->irq;
+        if ((done & input) != 0) {
             r->asserted = false;
-            deasserted |= (uint32_t)1 << r->irq;
+            deasserted |= input;
+        } else {
+            still |= input;
         }
     }
+    asserted_inputs = still;
     for (size_t irq = 0; irq < ISA_IRQS; irq++) {
         if ((deasserted & (uint32_t)1 << irq) != 0) {
             pic_set_irq(irq, false);
@@ -520,6 +528,7 @@ void irq_host_interrupt(uint8_t vector) {
         // deals with its device.
         if (!r->asserted) {
             r->asserted = true;
+            asserted_inputs |= (uint32_t)1 << irq;
             r->host_rte |= IOAPIC_RTE_MASKED;
             ioapic_rte_write(r->io, r->pin, r->host_rte);
             ioapic_eoi(r->io, (uint8_t)r->host_rte);
