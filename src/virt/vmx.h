@@ -626,21 +626,22 @@ static inline size_t vmx_cache_slot(uint32_t field) {
     return (field >> 13 & 3) << 7 | (field >> 10 & 3) << 5 | (field >> 1 & 31);
 }
 
-// A field the cache does not hold: read from the VMCS, and kept where the
-// cache keeps the field.
-uint64_t vmx_read_fill(uint32_t field);
-// A field the cache does not keep, written to the VMCS at once.
+// A field the cache keeps but does not hold: read from the VMCS into its slot.
+uint64_t vmx_read_fill(struct vmx_vmcs_cache *c, size_t slot, uint32_t field);
+// A field the cache does not keep, read from or written to the VMCS at once.
+uint64_t vmx_read_vmcs(uint32_t field);
 void vmx_write_vmcs(uint32_t field, uint64_t value);
 
 static inline uint64_t vmx_read(uint32_t field) {
     struct vmx_vmcs_cache *c = vmx_cache_for(field);
-    if (c != NULL) {
-        size_t slot = vmx_cache_slot(field);
-        if ((c->valid[slot / 64] & (uint64_t)1 << (slot % 64)) != 0) {
-            return c->values[slot];
-        }
+    if (c == NULL) {
+        return vmx_read_vmcs(field);
     }
-    return vmx_read_fill(field);
+    size_t slot = vmx_cache_slot(field);
+    if ((c->valid[slot / 64] & (uint64_t)1 << (slot % 64)) == 0) {
+        return vmx_read_fill(c, slot, field);
+    }
+    return c->values[slot];
 }
 
 static inline void vmx_write(uint32_t field, uint64_t value) {

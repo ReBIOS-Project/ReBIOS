@@ -116,18 +116,15 @@ static uint32_t slot_field(size_t slot) {
     return (uint32_t)((slot >> 7 & 3) << 13 | (slot >> 5 & 3) << 10 | (slot & 31) << 1);
 }
 
-uint64_t vmx_read_fill(uint32_t field) {
-    struct vmx_vmcs_cache *c = vmx_cache_for(field);
-    if (c == NULL) {
-        return vmread(field);
-    }
-    size_t slot = vmx_cache_slot(field);
-    uint64_t bit = (uint64_t)1 << (slot % 64);
-    if ((c->valid[slot / 64] & bit) == 0) {
-        c->values[slot] = vmread(field);
-        c->valid[slot / 64] |= bit;
-    }
-    return c->values[slot];
+uint64_t vmx_read_fill(struct vmx_vmcs_cache *c, size_t slot, uint32_t field) {
+    uint64_t value = vmread(field);
+    c->values[slot] = value;
+    c->valid[slot / 64] |= (uint64_t)1 << (slot % 64);
+    return value;
+}
+
+uint64_t vmx_read_vmcs(uint32_t field) {
+    return vmread(field);
 }
 
 void vmx_write_vmcs(uint32_t field, uint64_t value) {
