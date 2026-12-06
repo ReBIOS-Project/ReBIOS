@@ -237,10 +237,7 @@ void pmu_programmed(struct vcpu *v) {
         if ((c->gp_counters & (uint32_t)1 << i) == 0) {
             continue;
         }
-        uint64_t evtsel = v->amd_perf_evt_sel[i];
-        if (virt_vmx) {
-            evtsel = rdmsr(evtsel_msr(c, i));
-        }
+        uint64_t evtsel = virt_vmx ? rdmsr(evtsel_msr(c, i)) : v->amd_perf_evt_sel[i];
         if ((evtsel & EVTSEL_EN) == 0) {
             continue;
         }
