@@ -459,9 +459,10 @@ static bool user_notification(struct vcpu *v, uint8_t vector) {
 static void deliver_interrupt(struct vcpu *v) {
     bool extint = irq_extint_pending(v);
     bool virtual_delivery = vlapic_virtual_delivery(v);
-    int vector = extint || virtual_delivery ? -1 : vlapic_pending(v);
+    int held = -1;
+    int vector = extint || virtual_delivery ? -1 : vlapic_pending_held(v, &held);
     if (!extint && vector < 0) {
-        int class = virtual_delivery ? WINDOW_OFF : vlapic_tpr_held(v);
+        int class = virtual_delivery ? WINDOW_OFF : held;
         interrupt_window(v, pit_tick_returning(v->cpu) ? WINDOW_ANY : class);
         return;
     }

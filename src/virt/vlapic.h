@@ -141,6 +141,9 @@ void vlapic_dismiss(struct vcpu *v, uint8_t vector);
 // The priority class of a requested interrupt that only the TPR holds back, or
 // -1.
 int vlapic_tpr_held(struct vcpu *v);
+// Both at once: vlapic_pending(), and where it is -1, vlapic_tpr_held() in
+// held.
+int vlapic_pending_held(struct vcpu *v, int *held);
 // Whether the 8259's interrupts reach the vCPU through LINT0.
 bool vlapic_extint_open(struct vcpu *v);
 // The 8259's output rose at the vCPU's LINT0, which takes it as an NMI or a

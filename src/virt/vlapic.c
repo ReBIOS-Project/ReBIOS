@@ -1466,6 +1466,25 @@ void vlapic_set_cr8(struct vcpu *v, uint32_t value) {
     tpr_set(v->vlapic, value << 4);
 }
 
+int vlapic_pending_held(struct vcpu *v, int *held) {
+    struct vlapic *vl = v->vlapic;
+    *held = -1;
+    if (!enabled(vl) || !sw_enabled(vl)) {
+        return -1;
+    }
+    merge(vl);
+    int irr = highest_request(vl);
+    int isrv = highest(vl, APIC_ISR);
+    if (irr < 0 || (isrv >= 0 && (irr & 0xf0) <= (isrv & 0xf0))) {
+        return -1;
+    }
+    if (((uint32_t)irr & 0xf0) > (tpr_get(vl) & 0xf0)) {
+        return irr;
+    }
+    *held = irr >> 4;
+    return -1;
+}
+
 int vlapic_tpr_held(struct vcpu *v) {
     struct vlapic *vl = v->vlapic;
     if (!enabled(vl) || !sw_enabled(vl)) {
