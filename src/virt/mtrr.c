@@ -52,9 +52,6 @@
 
 #define FIXED_VGA 2
 
-// Bits MAXPHYADDR-1:12.
-static uint64_t address_mask;
-
 // The memory types the MTRRs take (SDM 325462-093 Vol. 3A, 14.11.2.1).
 static bool type_valid(uint8_t type) {
     return type == MT_UC || type == MT_WC || type == MT_WT || type == MT_WP || type == MT_WB;
@@ -81,10 +78,6 @@ static int fixed_index(uint32_t msr) {
 }
 
 void mtrr_init(void) {
-    unsigned int bits = cpuid(0x80000000, 0).eax >= 0x80000008
-                      ? cpuid(0x80000008, 0).eax & 0xff
-                      : 36;
-    address_mask = (((uint64_t)1 << bits) - 1) & ~(uint64_t)0xfff;
     virt_intercept_msr(MSR_MTRRCAP, true, true);
     virt_intercept_msr(MSR_DEF_TYPE, true, true);
     // Those beyond the guest's count too, which the host may have.
@@ -100,6 +93,11 @@ void mtrr_init(void) {
 }
 
 void mtrr_vcpu_init(struct vcpu *v) {
+    // Bits MAXPHYADDR-1:12 of the vCPU's own processor, which this runs on.
+    unsigned int bits = cpuid(0x80000000, 0).eax >= 0x80000008
+                      ? cpuid(0x80000008, 0).eax & 0xff
+                      : 36;
+    v->mtrr_address_mask = (((uint64_t)1 << bits) - 1) & ~(uint64_t)0xfff;
     v->mtrr_def_type = DEF_TYPE_E | DEF_TYPE_FE | MT_WB;
     for (size_t i = 0; i < MTRR_FIXED_COUNT; i++) {
         v->mtrr_fixed[i] = FIXED_WB;
@@ -117,7 +115,7 @@ void mtrr_vcpu_init(struct vcpu *v) {
             size >>= 1;
         }
         v->mtrr_variable[2 * n] = base | MT_UC;
-        v->mtrr_variable[2 * n + 1] = (~(size - 1) & address_mask) | PHYSMASK_VALID;
+        v->mtrr_variable[2 * n + 1] = (~(size - 1) & v->mtrr_address_mask) | PHYSMASK_VALID;
         base += size;
     }
 }
@@ -168,8 +166,8 @@ bool mtrr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
         size_t i = msr - MSR_PHYSBASE0;
         bool is_mask = i % 2 != 0;
         uint64_t reserved = is_mask
-                          ? PHYSMASK_RESERVED_LOW | ~(address_mask | PHYSMASK_VALID)
-                          : PHYSBASE_RESERVED_LOW | ~(address_mask | 0xff);
+                          ? PHYSMASK_RESERVED_LOW | ~(v->mtrr_address_mask | PHYSMASK_VALID)
+                          : PHYSBASE_RESERVED_LOW | ~(v->mtrr_address_mask | 0xff);
         if (i >= 2 * MTRR_VARIABLE_COUNT || (value & reserved) != 0
          || (!is_mask && !type_valid((uint8_t)value))) {
             *fault = true;

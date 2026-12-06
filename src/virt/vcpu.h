@@ -179,10 +179,11 @@ struct vcpu {
     uint64_t mwait_deadline;
 
     // The guest's MTRRs: the default type, the fixed ranges, and the variable
-    // ranges' bases and masks.
+    // ranges' bases and masks, whose address bits are the vCPU's processor's.
     uint64_t mtrr_def_type;
     uint64_t mtrr_fixed[MTRR_FIXED_COUNT];
     uint64_t mtrr_variable[2 * MTRR_VARIABLE_COUNT];
+    uint64_t mtrr_address_mask;
     // The guest's copies of the IA32_MISC_ENABLE bits the processor's keep
     // clear (msr.c).
     uint64_t misc_enable;
