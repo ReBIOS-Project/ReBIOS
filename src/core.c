@@ -106,7 +106,7 @@ static void bsp_main(void *arg) {
     msr_init();
     pmu_cpu_init(cpu);
     cpuid_cpu_init(cpu);
-    mwait_init();
+    mwait_cpu_init(cpu);
     mtrr_init();
 
     rcba_find();

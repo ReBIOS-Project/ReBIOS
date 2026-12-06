@@ -18,6 +18,7 @@
 #ifndef VIRT__MWAIT_H
 #define VIRT__MWAIT_H
 
+struct cpu;
 struct vcpu;
 
 // The guest's MONITOR and MWAIT, and AMD's MONITORX and MWAITX, which exit to
@@ -25,8 +26,8 @@ struct vcpu;
 // hypervisor, the threads running meanwhile, then in the processor's own MWAIT
 // with the guest's hint, on the line armed again, as VM entries and exits
 // clear the guest's own monitoring (SDM 325462-093 Vol. 3C, 29.3.3 and
-// 30.5.6). After cpuid_init().
-void mwait_init(void);
+// 30.5.6). What each processor offers, read on it, after cpuid_cpu_init().
+void mwait_cpu_init(struct cpu *cpu);
 void mwait_monitor(struct vcpu *v);
 void mwait_wait(struct vcpu *v);
 

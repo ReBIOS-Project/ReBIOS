@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <virt/mwait.h>
+#include <lib/heap.h>
 #include <lib/util.h>
 #include <memory.h>
 #include <sys/cpu.h>
@@ -64,28 +65,40 @@
 // MONITOR, MONITORX, MWAIT without MONITOR, and CPUID 05H ECX's extensions;
 // the processor's largest monitor line, CPUID 05H EBX[15:0], which no store to
 // it goes past unseen (SDM 325462-093 Vol. 3A, 11.10.5); and whether its
-// timers go on in deep C-states.
-static bool offers_monitor;
-static bool offers_monitorx;
-static bool offers_mwait;
-static uint32_t offered_extensions;
-static size_t line_size;
-static bool deep_safe;
+// timers go on in deep C-states. Each processor has its own, as a hybrid
+// processor's cores may differ.
+struct mwait_caps {
+    bool offers_monitor;
+    bool offers_monitorx;
+    bool offers_mwait;
+    uint32_t offered_extensions;
+    size_t line_size;
+    bool deep_safe;
+};
 
-void mwait_init(void) {
-    offers_monitor = (cpuid_offered(1, 0).ecx & LEAF1_MONITOR) != 0;
-    offers_monitorx = (cpuid_offered(0x80000001, 0).ecx & EXT_LEAF1_MONITORX) != 0;
-    offers_mwait = offers_monitor || (cpuid_offered(7, 1).edx & LEAF7_1_MWAIT) != 0;
-    offered_extensions = cpuid_offered(5, 0).ecx;
+// The processor's own.
+static const struct mwait_caps *mc(void) {
+    return this_cpu()->mwait;
+}
+
+void mwait_cpu_init(struct cpu *cpu) {
+    struct mwait_caps *c = kmalloc(sizeof(struct mwait_caps));
+    *c = (struct mwait_caps){ 0 };
+    c->offers_monitor = (cpuid_offered(1, 0).ecx & LEAF1_MONITOR) != 0;
+    c->offers_monitorx = (cpuid_offered(0x80000001, 0).ecx & EXT_LEAF1_MONITORX) != 0;
+    c->offers_mwait = c->offers_monitor || (cpuid_offered(7, 1).edx & LEAF7_1_MWAIT) != 0;
+    c->offered_extensions = cpuid_offered(5, 0).ecx;
     size_t largest = cpuid(0, 0).eax >= 5 ? cpuid(5, 0).ebx & 0xffff : 0;
-    line_size = LINE_DEFAULT;
+    c->line_size = LINE_DEFAULT;
     if (largest > LINE_DEFAULT && (largest & (largest - 1)) == 0) {
-        line_size = largest < VCPU_MONITOR_LINE_MAX ? largest : VCPU_MONITOR_LINE_MAX;
+        c->line_size = largest < VCPU_MONITOR_LINE_MAX ? largest : VCPU_MONITOR_LINE_MAX;
     }
-    deep_safe = cpu_deep_idle_safe();
+    c->deep_safe = cpu_deep_idle_safe();
+    cpu->mwait = c;
 }
 
 void mwait_monitor(struct vcpu *v) {
+    const struct mwait_caps *caps = mc();
     struct insn insn;
     // One the hypervisor cannot read, as where another processor just changed
     // its mapping, runs again.
@@ -93,7 +106,7 @@ void mwait_monitor(struct vcpu *v) {
         return;
     }
     bool x = insn.has_modrm && insn.modrm == MODRM_MONITORX;
-    if (x ? !offers_monitorx : !offers_monitor) {
+    if (x ? !caps->offers_monitorx : !caps->offers_monitor) {
         vcpu_inject_exception(v, VECTOR_UD, false, 0);
         return;
     }
@@ -122,17 +135,17 @@ void mwait_monitor(struct vcpu *v) {
     }
     // What is not write-back RAM arms nothing, and MWAIT goes on at once, as
     // the processor's own monitoring may not be armed there.
-    uint64_t at = gpa & ~(uint64_t)(line_size - 1);
+    uint64_t at = gpa & ~(uint64_t)(caps->line_size - 1);
     uint8_t *page = guest_mem_page(page_down(at));
     v->monitor_line = page != NULL ? page + (at - page_down(at)) : NULL;
     if (v->monitor_line != NULL) {
-        memcpy(v->monitor_copy, v->monitor_line, line_size);
+        memcpy(v->monitor_copy, v->monitor_line, caps->line_size);
     }
     vcpu_skip_instruction(v);
 }
 
 static bool line_changed(struct vcpu *v) {
-    return memcmp(v->monitor_line, v->monitor_copy, line_size) != 0;
+    return memcmp(v->monitor_line, v->monitor_copy, mc()->line_size) != 0;
 }
 
 // What ends the wait: an interrupt, while masked too with ECX[0], an NMI, an
@@ -153,7 +166,7 @@ static bool ends(struct vcpu *v) {
 static void idle(struct vcpu *v) {
     uint32_t hint = v->mwait_hint & HINT_MASK;
     unsigned int state = hint >> HINT_STATE_SHIFT;
-    if (state != HINT_STATE_C1 && state != HINT_STATE_C0 && !deep_safe) {
+    if (state != HINT_STATE_C1 && state != HINT_STATE_C0 && !mc()->deep_safe) {
         hint = HINT_STATE_C1 << HINT_STATE_SHIFT;
     }
     if ((v->mwait_extensions & EXT_MONITORLESS) != 0) {
@@ -218,6 +231,7 @@ static void idle(struct vcpu *v) {
 }
 
 void mwait_wait(struct vcpu *v) {
+    const struct mwait_caps *caps = mc();
     struct insn insn;
     if (!insn_decode(v, &insn)) {
         return;
@@ -226,13 +240,13 @@ void mwait_wait(struct vcpu *v) {
     uint32_t extensions = (uint32_t)v->gprs.rcx;
     uint32_t allowed;
     if (x) {
-        if (!offers_monitorx) {
+        if (!caps->offers_monitorx) {
             vcpu_inject_exception(v, VECTOR_UD, false, 0);
             return;
         }
         allowed = EXT_INTERRUPTS | EXT_TIMER;
     } else if (!virt_vmx) {
-        if (!offers_monitor) {
+        if (!caps->offers_monitor) {
             vcpu_inject_exception(v, VECTOR_UD, false, 0);
             return;
         }
@@ -240,19 +254,19 @@ void mwait_wait(struct vcpu *v) {
     } else {
         // Intel's MWAIT is there with MONITOR, or monitorless alone, ECX[2]
         // then being required (SDM 325462-093 Vol. 2B, MWAIT).
-        if (!offers_mwait) {
+        if (!caps->offers_mwait) {
             vcpu_inject_exception(v, VECTOR_UD, false, 0);
             return;
         }
         allowed = EXT_INTERRUPTS | EXT_MONITORLESS;
-        if (!offers_monitor && (extensions & EXT_MONITORLESS) == 0) {
+        if (!caps->offers_monitor && (extensions & EXT_MONITORLESS) == 0) {
             allowed = 0;
         }
     }
     if ((extensions & ~allowed) != 0
-     || ((extensions & EXT_INTERRUPTS) != 0 && (offered_extensions & LEAF5_INTERRUPTS) == 0)
+     || ((extensions & EXT_INTERRUPTS) != 0 && (caps->offered_extensions & LEAF5_INTERRUPTS) == 0)
      || ((extensions & EXT_MONITORLESS) != 0
-      && (offered_extensions & LEAF5_MONITORLESS) == 0)) {
+      && (caps->offered_extensions & LEAF5_MONITORLESS) == 0)) {
         vcpu_inject_exception(v, VECTOR_GP, true, 0);
         return;
     }

@@ -39,6 +39,7 @@
 #include <sys/simd.h>
 #include <sys/x86.h>
 #include <virt/cpuid.h>
+#include <virt/mwait.h>
 #include <virt/nsvm.h>
 #include <virt/nvmx.h>
 #include <virt/pmu.h>
@@ -146,6 +147,7 @@ static void ap_main(struct cpu *cpu) {
     virt_cpu_init();
     simd_cpu_init(cpu);
     cpuid_cpu_init(cpu);
+    mwait_cpu_init(cpu);
     nvmx_cpu_init(cpu);
     nsvm_cpu_init(cpu);
     vlapic_cpu_init(cpu);
