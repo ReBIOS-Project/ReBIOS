@@ -130,6 +130,8 @@ struct vlapic {
     // registers, and which of those requests are level-triggered.
     _Atomic(uint32_t) pending[8];
     _Atomic(uint32_t) pending_level[8];
+    // Which words of pending a request went to, each bit set after its word.
+    _Atomic(uint32_t) pending_words;
     _Atomic(uint32_t) esr_pending;
     // Whether an error raises the error interrupt, as one does once after each
     // write of the ESR.
@@ -563,12 +565,16 @@ static uint32_t ppr(const struct vlapic *vl) {
 
 // What other processors requested, into the registers.
 static void merge(struct vlapic *vl) {
-    for (size_t i = 0; i < 8; i++) {
-        // A locked exchange costs what a load does not, and the words are
-        // mostly clear: a request set after the load is the next merge's.
-        if (atomic_load_explicit(&vl->pending[i], memory_order_relaxed) == 0) {
-            continue;
-        }
+    // A locked exchange costs what a load does not, and there are mostly no
+    // requests: one whose word's bit is set after the load is the next
+    // merge's.
+    uint32_t words = 0;
+    if (atomic_load_explicit(&vl->pending_words, memory_order_relaxed) != 0) {
+        words = atomic_exchange_explicit(&vl->pending_words, 0, memory_order_acquire);
+    }
+    while (words != 0) {
+        size_t i = (unsigned int)__builtin_ctz(words);
+        words &= words - 1;
         uint32_t bits = atomic_exchange_explicit(&vl->pending[i], 0, memory_order_acquire);
         if (bits == 0) {
             continue;
@@ -947,6 +953,7 @@ static void avic_notify(struct vcpu *v) {
 
 static void reset_registers(struct vcpu *v) {
     struct vlapic *vl = v->vlapic;
+    atomic_store_explicit(&vl->pending_words, 0, memory_order_relaxed);
     for (size_t i = 0; i < 8; i++) {
         atomic_store_explicit(&vl->pending[i], 0, memory_order_relaxed);
         if (vl->posted != NULL) {
@@ -1173,6 +1180,9 @@ void vlapic_accept(struct vcpu *v, uint8_t vector, bool level) {
         atomic_fetch_and_explicit(&vl->pending_level[vector / 32], ~bit, memory_order_relaxed);
     }
     atomic_fetch_or_explicit(&vl->pending[vector / 32], bit, memory_order_release);
+    atomic_fetch_or_explicit(
+        &vl->pending_words, (uint32_t)1 << (vector / 32), memory_order_release
+    );
     if (v->cpu != this_cpu()) {
         vcpu_kick(v->cpu);
     }
