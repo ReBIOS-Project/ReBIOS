@@ -21,7 +21,8 @@
 #include <stdbool.h>
 #include <efi.h>
 
-// Before the first call, on the boot processor; again does nothing.
+// Before the first call, on the boot processor, once the other processors
+// started; again does nothing.
 void efi_runtime_init(void);
 
 // The firmware's variable services, which the core calls one at a time, as

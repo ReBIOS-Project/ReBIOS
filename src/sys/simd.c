@@ -74,6 +74,7 @@ void simd_cpu_init(struct cpu *cpu) {
         }
     }
     cpu->simd_area = page_alloc(page_count(area_size));
+    cpu->simd_area_size = area_size;
 }
 
 bool simd_usable(size_t level) {

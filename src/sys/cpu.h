@@ -154,11 +154,12 @@ struct cpu {
     struct cpu_resume *firmware_resume;
     uint64_t firmware_fault;
     // The SIMD levels the processor has, a bit each, where the guest's SIMD
-    // registers wait while the hypervisor uses them (sys/simd.c), which state
-    // components XSAVE saved there, none where FXSAVE did, and the guest's
-    // XCR0.
+    // registers wait while the hypervisor uses them (sys/simd.c), and its
+    // size, which state components XSAVE saved there, none where FXSAVE did,
+    // and the guest's XCR0.
     uint8_t simd_levels;
     uint8_t *simd_area;
+    size_t simd_area_size;
     uint64_t simd_saved;
     uint64_t simd_xcr0;
     // The builds of the emulated VGA's drawing kernels that the processor

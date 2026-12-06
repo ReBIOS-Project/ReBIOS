@@ -29,6 +29,7 @@
 #include <sys/cpu.h>
 #include <sys/fixup.h>
 #include <sys/mm.h>
+#include <sys/smp.h>
 #include <sys/x86.h>
 
 // Every SSE exception masked, as the processor's reset leaves MXCSR.
@@ -44,6 +45,7 @@ static struct spinlock lock;
 // efi_crash_gracefully_on_page_fault()).
 static _Atomic(bool) broken;
 static uint8_t *fpu_area;
+// Whether the processor that makes the call saves the state with XSAVE.
 static bool fpu_xsave;
 // XCR0 as the guest has it, while a call runs.
 static uint64_t fpu_xcr0;
@@ -58,9 +60,14 @@ void efi_runtime_init(void) {
     if (fpu_area != NULL) {
         return;
     }
-    fpu_xsave = (read_cr4() & CR4_OSXSAVE) != 0;
-    // XSAVE's largest area, as the guest's XSETBV changes how much is in use.
-    size_t size = fpu_xsave ? cpuid(0xd, 0).ecx : FXSAVE_SIZE;
+    // The largest area of any processor's, any of which may make a call, as
+    // the guest's XSETBV changes how much is in use.
+    size_t size = 0;
+    for (size_t i = 0; i < smp_cpu_count(); i++) {
+        if (smp_cpu(i)->simd_area_size > size) {
+            size = smp_cpu(i)->simd_area_size;
+        }
+    }
     fpu_area = page_alloc(page_count(size));
     if (fpu_area != NULL) {
         memset(fpu_area, 0, page_count(size) * PAGE_SIZE);
@@ -79,6 +86,7 @@ static bool begin(bool wait) {
     } else if (!spinlock_try(&lock)) {
         return false;
     }
+    fpu_xsave = (read_cr4() & CR4_OSXSAVE) != 0;
     if (fpu_xsave) {
         // XSAVE takes only the state XCR0 enables, which may leave out the SSE
         // state the firmware's code may change.
