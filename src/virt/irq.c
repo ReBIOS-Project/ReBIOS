@@ -326,8 +326,15 @@ static uint64_t desired(uint32_t gsi, struct route *r, int *owner) {
         return host;
     }
     // While the guest has any 8259 input unmasked, its masked inputs latch
-    // requests as well.
-    if (r->irq >= 0 && irq_vectors[r->irq] != 0 && pic_in_use() && bsp->apic_id <= XAPIC_MAX_ID
+    // requests as well. An edge-triggered one stays even while every input is
+    // masked, as an 8259's IRR latches an edge whether or not the input is
+    // masked (ICH10 datasheet 319973-003, Table 5-14), where the host's entry
+    // would drop it: an edge that comes while software masks them all, as
+    // around each of Plan 9's BIOS calls, interrupts once the input is
+    // unmasked. A level-triggered one leaves, and the host's entry sees its
+    // level again when the 8259s take it back.
+    bool taken = pic_in_use() || (r->irq >= 0 && !pic_level_triggered((unsigned int)r->irq));
+    if (r->irq >= 0 && irq_vectors[r->irq] != 0 && taken && bsp->apic_id <= XAPIC_MAX_ID
      && irq_slot_fixed(&r->own, bsp, irq_vectors[r->irq])) {
         *owner = OWNER_PIC;
         // The guest's ELCR says how its 8259 senses the line, the MADT the
