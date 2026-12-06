@@ -163,7 +163,20 @@ struct vlapic {
     // runs, and whether the vCPU waits in the hypervisor instead.
     bool vtimer;
     bool halting;
+    // Whether the hypervisor changed what virtual_delivery() gives the
+    // processor since it last gave it.
+    _Atomic(bool) delivery_changed;
 };
+
+// The registers that virtual_delivery() gives the processor: the ISR, TMR,
+// IRR, and SVR.
+static bool delivery_reg(uint32_t offset) {
+    return (offset >= APIC_ISR && offset < APIC_IRR + 0x80) || offset == APIC_SVR;
+}
+
+static void delivery_changed(struct vlapic *vl) {
+    atomic_store_explicit(&vl->delivery_changed, true, memory_order_relaxed);
+}
 
 static uint32_t regs_get(const struct vlapic *vl, uint32_t offset) {
     return *(const volatile uint32_t *)(vl->regs + offset);
@@ -171,18 +184,27 @@ static uint32_t regs_get(const struct vlapic *vl, uint32_t offset) {
 
 static void regs_set(struct vlapic *vl, uint32_t offset, uint32_t value) {
     *(volatile uint32_t *)(vl->regs + offset) = value;
+    if (delivery_reg(offset)) {
+        delivery_changed(vl);
+    }
 }
 
 // AVIC sets bits of the IRR and TMR in the guest, and other processors set
 // them for it.
 static void regs_or(struct vlapic *vl, uint32_t offset, uint32_t bits) {
     atomic_fetch_or_explicit((_Atomic(uint32_t) *)(vl->regs + offset), bits, memory_order_seq_cst);
+    if (delivery_reg(offset)) {
+        delivery_changed(vl);
+    }
 }
 
 static void regs_and(struct vlapic *vl, uint32_t offset, uint32_t bits) {
     atomic_fetch_and_explicit(
         (_Atomic(uint32_t) *)(vl->regs + offset), bits, memory_order_seq_cst
     );
+    if (delivery_reg(offset)) {
+        delivery_changed(vl);
+    }
 }
 
 static uint32_t host_version;
@@ -1024,6 +1046,7 @@ void vlapic_create(struct vcpu *v) {
 void vlapic_power_on(struct vcpu *v) {
     struct vlapic *vl = v->vlapic;
     vl->base = VLAPIC_DEFAULT_BASE | APIC_BASE_EN | (v->cpu->bsp ? APIC_BASE_BSP : 0);
+    delivery_changed(vl);
     // Off, as vmx_vcpu_power_on() left the VMCS.
     vl->vtimer = false;
     if (virt_vmx) {
@@ -1500,8 +1523,14 @@ bool vlapic_extint_open(struct vcpu *v) {
 
 // The processor takes the requested and in-service vectors from the registers,
 // and EOIs exit for the level-triggered vectors the I/O APICs wait on (SDM
-// 325462-093 Vol. 3C, 27.4.2, 32.1.4).
+// 325462-093 Vol. 3C, 27.4.2, 32.1.4). It keeps the vectors in step with the
+// registers itself as it delivers, ends, and posts interrupts (32.1.4, 32.1.5,
+// 32.2.2, 32.6), so only the hypervisor's own changes need them given again.
 static void virtual_delivery(struct vlapic *vl) {
+    if (!atomic_load_explicit(&vl->delivery_changed, memory_order_relaxed)) {
+        return;
+    }
+    atomic_store_explicit(&vl->delivery_changed, false, memory_order_relaxed);
     int irr = enabled(vl) && sw_enabled(vl) ? highest(vl, APIC_IRR) : -1;
     int isr = highest(vl, APIC_ISR);
     vmx_write(
@@ -2378,6 +2407,7 @@ static bool apic_base_write(struct vcpu *v, uint64_t value) {
     }
 
     vl->base = (value & ~APIC_BASE_BSP) | (vl->base & APIC_BASE_BSP);
+    delivery_changed(vl);
     access_virtualisation(vl);
     if (avic_supported) {
         v->vmcb->control.avic_apic_bar = vl->base & APIC_BASE_ADDRESS;
