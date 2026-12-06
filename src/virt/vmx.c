@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stdnoreturn.h>
 #include <virt/vmx.h>
+#include <lib/heap.h>
 #include <lib/log.h>
 #include <lib/util.h>
 #include <memory.h>
@@ -51,17 +52,29 @@
 #define EPTP_WALK_4 (3 << 3)
 #define EPTP_DIRTY (1 << 6)
 
-static uint64_t vmx_basic;
-static uint64_t pin_cap, proc_cap, proc2_cap, proc3_cap, exit_cap, entry_cap;
-static uint64_t ept_vpid_cap;
-static bool pt_passthrough;
-static bool mpx_passthrough;
-static bool perf_global_switched;
-static bool perf_global_saved;
-static bool cet_controls;
-static bool lbr_switched;
-static uint64_t exit2_cap;
-static uint64_t cr0_fixed0, cr0_fixed1, cr4_fixed0, cr4_fixed1;
+// What a processor's VMX has, from its own capability MSRs and CPUID, and the
+// controls the hypervisor switches with it: each processor reads its own, as a
+// hybrid processor's cores may differ.
+struct vmx_caps {
+    uint64_t vmx_basic;
+    uint64_t pin_cap, proc_cap, proc2_cap, proc3_cap, exit_cap, entry_cap;
+    uint64_t ept_vpid_cap;
+    bool pt_passthrough;
+    bool mpx_passthrough;
+    bool perf_global_switched;
+    bool perf_global_saved;
+    bool cet_controls;
+    bool lbr_switched;
+    uint64_t exit2_cap;
+    uint64_t cr0_fixed0, cr0_fixed1, cr4_fixed0, cr4_fixed1;
+};
+
+// The processor's own, none at all where the hypervisor uses SVM.
+static const struct vmx_caps *vc(void) {
+    static const struct vmx_caps none;
+    const struct vmx_caps *c = this_cpu()->vmx;
+    return c != NULL ? c : &none;
+}
 
 #define VMX_ENTER_FAILED 1
 #define VMX_ENTER_KICKED 2
@@ -208,6 +221,73 @@ const char *vmx_unusable(bool *in_setup) {
     return NULL;
 }
 
+static void caps_read(struct vmx_caps *c) {
+    c->vmx_basic = rdmsr(MSR_IA32_VMX_BASIC);
+    bool true_ctls = ((c->vmx_basic >> 55) & 1) != 0;
+    c->pin_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_PINBASED_CTLS : MSR_IA32_VMX_PINBASED_CTLS);
+    c->proc_cap = rdmsr(
+        true_ctls ? MSR_IA32_VMX_TRUE_PROCBASED_CTLS : MSR_IA32_VMX_PROCBASED_CTLS
+    );
+    c->exit_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_EXIT_CTLS : MSR_IA32_VMX_EXIT_CTLS);
+    c->entry_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_ENTRY_CTLS : MSR_IA32_VMX_ENTRY_CTLS);
+    c->cr0_fixed0 = rdmsr(MSR_IA32_VMX_CR0_FIXED0);
+    c->cr0_fixed1 = rdmsr(MSR_IA32_VMX_CR0_FIXED1);
+    c->cr4_fixed0 = rdmsr(MSR_IA32_VMX_CR4_FIXED0);
+    c->cr4_fixed1 = rdmsr(MSR_IA32_VMX_CR4_FIXED1);
+
+    c->proc2_cap = rdmsr(MSR_IA32_VMX_PROCBASED_CTLS2);
+    // The allowed 1-settings alone (SDM 325462-093 Vol. 3D, A.3.4).
+    if (control_allowed(c->proc_cap, PROC_TERTIARY_CONTROLS)) {
+        c->proc3_cap = rdmsr(MSR_IA32_VMX_PROCBASED_CTLS3);
+    }
+    c->ept_vpid_cap = rdmsr(MSR_IA32_VMX_EPT_VPID_CAP);
+
+    // Where Intel PT may trace in VMX operation, its output can go through
+    // EPT, and exits and entries can switch it off and on again (SDM
+    // 325462-093 Vol. 3C, 36.5); the controls exist only where it does.
+    c->pt_passthrough = (rdmsr(MSR_IA32_VMX_MISC) & VMX_MISC_PT) != 0
+                     && control_allowed(c->proc2_cap, PROC2_PT_USE_GPA)
+                     && control_allowed(c->exit_cap, EXIT_CLEAR_RTIT_CTL)
+                     && control_allowed(c->entry_cap, ENTRY_LOAD_RTIT_CTL);
+    // With supervisor MPX on and BNDPRESERVE clear, the hypervisor's own
+    // branches would reset the guest's bounds registers (SDM 325462-093 Vol.
+    // 1, E.5.3), unless exits clear IA32_BNDCFGS and entries load it again
+    // (E.5.7).
+    c->mpx_passthrough = control_allowed(c->exit_cap, EXIT_CLEAR_BNDCFGS)
+                      && control_allowed(c->entry_cap, ENTRY_LOAD_BNDCFGS);
+    // The guest's counters count only the guest: exits clear
+    // IA32_PERF_GLOBAL_CTRL, which architectural performance monitoring has
+    // from version 2 (SDM 325462-093 Vol. 3B, 22.2.2), and entries load the
+    // guest's again (SDM 325462-093 Vol. 3C, 30.5.1 and 29.3.2.1), saved by
+    // exits where they can (SDM 325462-093 Vol. 3C, 30.3.1).
+    c->perf_global_switched = cpuid(0, 0).eax >= 0xa
+                           && (cpuid(0xa, 0).eax & 0xff) >= 2
+                           && control_allowed(c->exit_cap, EXIT_LOAD_PERF_GLOBAL_CTRL)
+                           && control_allowed(c->entry_cap, ENTRY_LOAD_PERF_GLOBAL_CTRL);
+    c->perf_global_saved = c->perf_global_switched
+                        && control_allowed(c->exit_cap, EXIT_SAVE_PERF_GLOBAL_CTRL);
+    // IA32_VMX_EXIT_CTLS2 exists where the secondary VM-exit controls do (SDM
+    // 325462-093 Vol. 3D, A.4.2).
+    if (control_allowed(c->exit_cap, EXIT_ACTIVATE_SECONDARY)) {
+        c->exit2_cap = rdmsr(MSR_IA32_VMX_EXIT_CTLS2);
+    }
+    c->cet_controls = control_allowed(c->exit_cap, EXIT_LOAD_CET_STATE)
+                   && control_allowed(c->entry_cap, ENTRY_LOAD_CET_STATE);
+    // Architectural LBRs (SDM 325462-093 Vol. 3B, 20.1; Vol. 3C, 29.3.2.1,
+    // 30.3.1, and 30.5.1).
+    bool arch_lbr = cpuid(0, 0).eax >= 0x1c && (cpuid(7, 0).edx & CPUID_7_EDX_ARCH_LBR) != 0;
+    c->lbr_switched = arch_lbr && control_allowed(c->exit_cap, EXIT_CLEAR_LBR_CTL)
+                   && control_allowed(c->entry_cap, ENTRY_LOAD_LBR_CTL);
+}
+
+// The processor's own, read on it.
+static void caps_take(void) {
+    struct vmx_caps *c = kmalloc(sizeof(struct vmx_caps));
+    *c = (struct vmx_caps){ 0 };
+    caps_read(c);
+    this_cpu()->vmx = c;
+}
+
 bool vmx_supported(void) {
     bool in_setup;
     const char *unusable = vmx_unusable(&in_setup);
@@ -216,108 +296,56 @@ bool vmx_supported(void) {
         return false;
     }
 
-    vmx_basic = rdmsr(MSR_IA32_VMX_BASIC);
-    bool true_ctls = ((vmx_basic >> 55) & 1) != 0;
-    pin_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_PINBASED_CTLS : MSR_IA32_VMX_PINBASED_CTLS);
-    proc_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_PROCBASED_CTLS : MSR_IA32_VMX_PROCBASED_CTLS);
-    exit_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_EXIT_CTLS : MSR_IA32_VMX_EXIT_CTLS);
-    entry_cap = rdmsr(true_ctls ? MSR_IA32_VMX_TRUE_ENTRY_CTLS : MSR_IA32_VMX_ENTRY_CTLS);
-    cr0_fixed0 = rdmsr(MSR_IA32_VMX_CR0_FIXED0);
-    cr0_fixed1 = rdmsr(MSR_IA32_VMX_CR0_FIXED1);
-    cr4_fixed0 = rdmsr(MSR_IA32_VMX_CR4_FIXED0);
-    cr4_fixed1 = rdmsr(MSR_IA32_VMX_CR4_FIXED1);
-
-    proc2_cap = rdmsr(MSR_IA32_VMX_PROCBASED_CTLS2);
-    // The allowed 1-settings alone (SDM 325462-093 Vol. 3D, A.3.4).
-    if (control_allowed(proc_cap, PROC_TERTIARY_CONTROLS)) {
-        proc3_cap = rdmsr(MSR_IA32_VMX_PROCBASED_CTLS3);
-    }
-    ept_vpid_cap = rdmsr(MSR_IA32_VMX_EPT_VPID_CAP);
-
-    // Where Intel PT may trace in VMX operation, its output can go through
-    // EPT, and exits and entries can switch it off and on again (SDM
-    // 325462-093 Vol. 3C, 36.5); the controls exist only where it does.
-    pt_passthrough = (rdmsr(MSR_IA32_VMX_MISC) & VMX_MISC_PT) != 0
-                  && control_allowed(proc2_cap, PROC2_PT_USE_GPA)
-                  && control_allowed(exit_cap, EXIT_CLEAR_RTIT_CTL)
-                  && control_allowed(entry_cap, ENTRY_LOAD_RTIT_CTL);
-    // With supervisor MPX on and BNDPRESERVE clear, the hypervisor's own
-    // branches would reset the guest's bounds registers (SDM 325462-093 Vol.
-    // 1, E.5.3), unless exits clear IA32_BNDCFGS and entries load it again
-    // (E.5.7).
-    mpx_passthrough = control_allowed(exit_cap, EXIT_CLEAR_BNDCFGS)
-                   && control_allowed(entry_cap, ENTRY_LOAD_BNDCFGS);
-    // The guest's counters count only the guest: exits clear
-    // IA32_PERF_GLOBAL_CTRL, which architectural performance monitoring has
-    // from version 2 (SDM 325462-093 Vol. 3B, 22.2.2), and entries load the
-    // guest's again (SDM 325462-093 Vol. 3C, 30.5.1 and 29.3.2.1), saved by
-    // exits where they can (SDM 325462-093 Vol. 3C, 30.3.1).
-    perf_global_switched = cpuid(0, 0).eax >= 0xa
-                        && (cpuid(0xa, 0).eax & 0xff) >= 2
-                        && control_allowed(exit_cap, EXIT_LOAD_PERF_GLOBAL_CTRL)
-                        && control_allowed(entry_cap, ENTRY_LOAD_PERF_GLOBAL_CTRL);
-    perf_global_saved = perf_global_switched
-                     && control_allowed(exit_cap, EXIT_SAVE_PERF_GLOBAL_CTRL);
-    // IA32_VMX_EXIT_CTLS2 exists where the secondary VM-exit controls do (SDM
-    // 325462-093 Vol. 3D, A.4.2).
-    if (control_allowed(exit_cap, EXIT_ACTIVATE_SECONDARY)) {
-        exit2_cap = rdmsr(MSR_IA32_VMX_EXIT_CTLS2);
-    }
-    cet_controls = control_allowed(exit_cap, EXIT_LOAD_CET_STATE)
-                && control_allowed(entry_cap, ENTRY_LOAD_CET_STATE);
-    // Architectural LBRs (SDM 325462-093 Vol. 3B, 20.1; Vol. 3C, 29.3.2.1,
-    // 30.3.1, and 30.5.1).
-    bool arch_lbr = cpuid(0, 0).eax >= 0x1c && (cpuid(7, 0).edx & CPUID_7_EDX_ARCH_LBR) != 0;
-    lbr_switched = arch_lbr && control_allowed(exit_cap, EXIT_CLEAR_LBR_CTL)
-                && control_allowed(entry_cap, ENTRY_LOAD_LBR_CTL);
+    caps_take();
 
     cpu_nmi_restart((uintptr_t)vmx_enter_restart, (uintptr_t)vmx_enter_restart_end);
     return true;
 }
 
 bool vmx_secondary_allowed(uint32_t control) {
-    return control_allowed(proc2_cap, control);
+    return control_allowed(vc()->proc2_cap, control);
 }
 
 bool vmx_pin_allowed(uint32_t control) {
-    return control_allowed(pin_cap, control);
+    return control_allowed(vc()->pin_cap, control);
 }
 
 bool vmx_tertiary_allowed(uint64_t control) {
-    return (proc3_cap & control) == control;
+    return (vc()->proc3_cap & control) == control;
 }
 
 uint64_t vmx_capability(uint32_t msr) {
+    const struct vmx_caps *caps = vc();
     switch (msr) {
         case MSR_IA32_VMX_BASIC: {
-            return vmx_basic;
+            return caps->vmx_basic;
         }
         case MSR_IA32_VMX_TRUE_PINBASED_CTLS: {
-            return pin_cap;
+            return caps->pin_cap;
         }
         case MSR_IA32_VMX_TRUE_PROCBASED_CTLS: {
-            return proc_cap;
+            return caps->proc_cap;
         }
         case MSR_IA32_VMX_PROCBASED_CTLS2: {
-            return proc2_cap;
+            return caps->proc2_cap;
         }
         case MSR_IA32_VMX_PROCBASED_CTLS3: {
-            return proc3_cap;
+            return caps->proc3_cap;
         }
         case MSR_IA32_VMX_TRUE_EXIT_CTLS: {
-            return exit_cap;
+            return caps->exit_cap;
         }
         case MSR_IA32_VMX_TRUE_ENTRY_CTLS: {
-            return entry_cap;
+            return caps->entry_cap;
         }
         case MSR_IA32_VMX_EPT_VPID_CAP: {
-            return ept_vpid_cap;
+            return caps->ept_vpid_cap;
         }
         case MSR_IA32_VMX_CR0_FIXED1: {
-            return cr0_fixed1;
+            return caps->cr0_fixed1;
         }
         case MSR_IA32_VMX_CR4_FIXED1: {
-            return cr4_fixed1;
+            return caps->cr4_fixed1;
         }
         default: {
             return rdmsr(msr);
@@ -326,69 +354,76 @@ uint64_t vmx_capability(uint32_t msr) {
 }
 
 bool vmx_monitor_trap_supported(void) {
-    return control_allowed(proc_cap, PROC_MONITOR_TRAP_FLAG);
+    return control_allowed(vc()->proc_cap, PROC_MONITOR_TRAP_FLAG);
 }
 
 bool vmx_ept_huge_pages(void) {
-    return (ept_vpid_cap & EPT_CAP_1G) != 0;
+    return (vc()->ept_vpid_cap & EPT_CAP_1G) != 0;
 }
 
 bool vmx_ept_dirty_flags(void) {
-    return (ept_vpid_cap & EPT_CAP_AD) != 0;
+    return (vc()->ept_vpid_cap & EPT_CAP_AD) != 0;
 }
 
 bool vmx_pt_passthrough(void) {
-    return pt_passthrough;
+    return vc()->pt_passthrough;
 }
 
 bool vmx_mpx_passthrough(void) {
-    return mpx_passthrough;
+    return vc()->mpx_passthrough;
 }
 
 bool vmx_perf_global_switched(void) {
-    return perf_global_switched;
+    return vc()->perf_global_switched;
 }
 
 bool vmx_perf_global_saved(void) {
-    return perf_global_saved;
+    return vc()->perf_global_saved;
 }
 
 bool vmx_cet_switched(void) {
-    return cet_controls && (cpuid_cr4_allowed() & CR4_CET) != 0;
+    return vc()->cet_controls && (cpuid_cr4_allowed() & CR4_CET) != 0;
 }
 
 bool vmx_fred_switched(void) {
-    return control_allowed(entry_cap, ENTRY_LOAD_FRED) && (exit2_cap & EXIT2_SAVE_FRED) != 0
+    const struct vmx_caps *caps = vc();
+    return control_allowed(caps->entry_cap, ENTRY_LOAD_FRED)
+        && (caps->exit2_cap & EXIT2_SAVE_FRED) != 0
         && (cpuid_cr4_allowed() & CR4_FRED) != 0;
 }
 
 bool vmx_pkrs_switched(void) {
-    return control_allowed(entry_cap, ENTRY_LOAD_PKRS) && control_allowed(exit_cap, EXIT_LOAD_PKRS)
+    const struct vmx_caps *caps = vc();
+    return control_allowed(caps->entry_cap, ENTRY_LOAD_PKRS)
+        && control_allowed(caps->exit_cap, EXIT_LOAD_PKRS)
         && (cpuid_cr4_allowed() & CR4_PKS) != 0;
 }
 
 bool vmx_lbr_switched(void) {
-    return lbr_switched;
+    return vc()->lbr_switched;
 }
 
 bool vmx_uinv_switched(void) {
-    return control_allowed(entry_cap, ENTRY_LOAD_UINV)
-        && control_allowed(exit_cap, EXIT_CLEAR_UINV)
+    const struct vmx_caps *caps = vc();
+    return control_allowed(caps->entry_cap, ENTRY_LOAD_UINV)
+        && control_allowed(caps->exit_cap, EXIT_CLEAR_UINV)
         && (cpuid_cr4_allowed() & CR4_UINTR) != 0;
 }
 
 bool vmx_spec_ctrl_switched(void) {
-    return control_allowed(entry_cap, ENTRY_LOAD_SPEC_CTRL)
-        && (exit2_cap & EXIT2_LOAD_SPEC_CTRL) != 0;
+    const struct vmx_caps *caps = vc();
+    return control_allowed(caps->entry_cap, ENTRY_LOAD_SPEC_CTRL)
+        && (caps->exit2_cap & EXIT2_LOAD_SPEC_CTRL) != 0;
 }
 
 uint64_t vmx_exit2_capability(void) {
-    return exit2_cap;
+    return vc()->exit2_cap;
 }
 
 bool vmx_vpid_usable(void) {
-    return control_allowed(proc2_cap, PROC2_VPID)
-        && (ept_vpid_cap & (VPID_CAP_INVVPID | VPID_CAP_INVVPID_ALL))
+    const struct vmx_caps *caps = vc();
+    return control_allowed(caps->proc2_cap, PROC2_VPID)
+        && (caps->ept_vpid_cap & (VPID_CAP_INVVPID | VPID_CAP_INVVPID_ALL))
             == (VPID_CAP_INVVPID | VPID_CAP_INVVPID_ALL);
 }
 
@@ -410,7 +445,7 @@ void vmx_invvpid(unsigned int type, uint16_t vpid, uintptr_t address) {
         VPID_CAP_INVVPID_ADDRESS, VPID_CAP_INVVPID_SINGLE,
         VPID_CAP_INVVPID_ALL, VPID_CAP_INVVPID_GLOBALS
     };
-    if (type > 3 || (ept_vpid_cap & types[type]) == 0) {
+    if (type > 3 || (vc()->ept_vpid_cap & types[type]) == 0) {
         type = 2;
     }
     struct {
@@ -426,6 +461,20 @@ void vmx_invvpid(unsigned int type, uint16_t vpid, uintptr_t address) {
 }
 
 void vmx_cpu_init(void) {
+    // Each of the other processors, as the boot processor was, by its own.
+    struct cpu *cpu = this_cpu();
+    if (cpu->vmx == NULL) {
+        bool in_setup;
+        const char *unusable = vmx_unusable(&in_setup);
+        if (unusable != NULL) {
+            panic(
+                "The processor with APIC ID %#x cannot run the guest: %s\n",
+                cpu->apic_id, unusable
+            );
+        }
+        caps_take();
+    }
+    const struct vmx_caps *caps = vc();
     uint64_t feature_control = rdmsr(MSR_IA32_FEATURE_CONTROL);
     if ((feature_control & FEATURE_CONTROL_LOCK) == 0) {
         wrmsr(
@@ -434,15 +483,14 @@ void vmx_cpu_init(void) {
         );
     }
 
-    write_cr0((read_cr0() | cr0_fixed0) & cr0_fixed1);
-    write_cr4((read_cr4() | cr4_fixed0 | CR4_VMXE) & cr4_fixed1);
+    write_cr0((read_cr0() | caps->cr0_fixed0) & caps->cr0_fixed1);
+    write_cr4((read_cr4() | caps->cr4_fixed0 | CR4_VMXE) & caps->cr4_fixed1);
 
-    struct cpu *cpu = this_cpu();
     if (cpu->virt_area == NULL) {
         cpu->virt_area = page_alloc(1);
     }
     uint32_t *vmxon_region = cpu->virt_area;
-    vmxon_region[0] = (uint32_t)vmx_basic & 0x7fffffff;
+    vmxon_region[0] = (uint32_t)caps->vmx_basic & 0x7fffffff;
     uintptr_t pa = (uintptr_t)vmxon_region;
     bool ok;
     asm volatile (
@@ -545,23 +593,27 @@ void vmx_set_seg_real(size_t reg, uint16_t selector) {
 }
 
 uint64_t vmx_cr0_mask(void) {
+    const struct vmx_caps *caps = vc();
     // PE and PG are the guest's with unrestricted guest; the other fixed bits,
     // NE above all, are the host's to keep.
-    return (cr0_fixed0 | ~cr0_fixed1) & ~(uint64_t)(CR0_PE | CR0_PG);
+    return (caps->cr0_fixed0 | ~caps->cr0_fixed1) & ~(uint64_t)(CR0_PE | CR0_PG);
 }
 
 uint64_t vmx_cr4_mask(void) {
+    const struct vmx_caps *caps = vc();
     // Those of features the guest does not get too, whose writes fault.
-    return cr4_fixed0 | ~cr4_fixed1 | ~cpuid_cr4_allowed();
+    return caps->cr4_fixed0 | ~caps->cr4_fixed1 | ~cpuid_cr4_allowed();
 }
 
 uint64_t vmx_cr0_real(uint64_t guest_cr0) {
-    return (guest_cr0 | (cr0_fixed0 & ~(uint64_t)(CR0_PE | CR0_PG)))
-         & (cr0_fixed1 | CR0_PE | CR0_PG);
+    const struct vmx_caps *caps = vc();
+    return (guest_cr0 | (caps->cr0_fixed0 & ~(uint64_t)(CR0_PE | CR0_PG)))
+         & (caps->cr0_fixed1 | CR0_PE | CR0_PG);
 }
 
 uint64_t vmx_cr4_real(uint64_t guest_cr4) {
-    return (guest_cr4 | cr4_fixed0) & cr4_fixed1;
+    const struct vmx_caps *caps = vc();
+    return (guest_cr4 | caps->cr4_fixed0) & caps->cr4_fixed1;
 }
 
 // The hypervisor's own, but for the stack, which the entry stub writes.
@@ -586,7 +638,7 @@ static void write_host_state(struct cpu *cpu) {
     vmx_write(VMCS_HOST_SYSENTER_EIP, 0);
     vmx_write(VMCS_HOST_EFER, rdmsr(MSR_EFER));
     vmx_write(VMCS_HOST_PAT, GPT_HOST_PAT);
-    if (perf_global_switched) {
+    if (vc()->perf_global_switched) {
         vmx_write(VMCS_HOST_PERF_GLOBAL_CTRL, 0);
     }
     vmx_write(VMCS_HOST_RIP, (uint64_t)(uintptr_t)vmx_exit_entry);
@@ -634,20 +686,21 @@ void vmx_vmcs_create(struct vcpu *v, struct vmx_vmcs *vmcs) {
 }
 
 void vmx_vmcs_reset(struct vcpu *v, struct vmx_vmcs *vmcs) {
+    const struct vmx_caps *caps = vc();
     memset(vmcs->cache, 0, sizeof(struct vmx_vmcs_cache));
     vmcs->launched = false;
     vmclear(vmcs->pa);
-    *(uint32_t *)vmcs->vmcs = (uint32_t)vmx_basic & 0x7fffffff;
+    *(uint32_t *)vmcs->vmcs = (uint32_t)caps->vmx_basic & 0x7fffffff;
     vmclear(vmcs->pa);
     vmptrld(vmcs->pa);
     write_host_state(v->cpu);
-    if (pt_passthrough) {
+    if (caps->pt_passthrough) {
         vmwrite(VMCS_GUEST_RTIT_CTL, 0);
     }
-    if (mpx_passthrough) {
+    if (caps->mpx_passthrough) {
         vmwrite(VMCS_GUEST_BNDCFGS, 0);
     }
-    if (perf_global_switched) {
+    if (caps->perf_global_switched) {
         vmwrite(VMCS_GUEST_PERF_GLOBAL_CTRL, 0);
     }
     vmptrld(v->vmcs_pa);
@@ -655,7 +708,7 @@ void vmx_vmcs_reset(struct vcpu *v, struct vmx_vmcs *vmcs) {
 
 uint64_t vmx_shadow_vmcs_create(void) {
     uint32_t *region = page_alloc(1);
-    region[0] = ((uint32_t)vmx_basic & 0x7fffffff) | (uint32_t)1 << 31;
+    region[0] = ((uint32_t)vc()->vmx_basic & 0x7fffffff) | (uint32_t)1 << 31;
     uintptr_t pa = (uintptr_t)region;
     vmclear(pa);
     return pa;
@@ -728,28 +781,31 @@ void vmx_cpu_off(void) {
 }
 
 void vmx_vcpu_power_on(struct vcpu *v) {
+    const struct vmx_caps *caps = vc();
     struct cpu *cpu = v->cpu;
 
-    *(uint32_t *)v->vmcs = (uint32_t)vmx_basic & 0x7fffffff;
+    *(uint32_t *)v->vmcs = (uint32_t)caps->vmx_basic & 0x7fffffff;
     vmclear(v->vmcs_pa);
     vmptrld(v->vmcs_pa);
     v->vmx_launched = false;
 
     // Interrupts and NMIs reach the hypervisor, which passes the guest's on.
     uint32_t pin_require = PIN_EXT_INTR_EXITING | PIN_NMI_EXITING | PIN_VIRTUAL_NMIS;
-    vmx_write(VMCS_PIN_CONTROLS, adjust_controls(pin_cap, 0, pin_require, "pin-based"));
+    vmx_write(VMCS_PIN_CONTROLS, adjust_controls(caps->pin_cap, 0, pin_require, "pin-based"));
 
     // CR8 is the virtual local APIC's TPR; the guest's TSC is offset (msr.c);
     // MONITOR and MWAIT are carried out in the hypervisor (mwait.c).
     uint32_t proc_require = PROC_HLT_EXITING | PROC_MWAIT_EXITING | PROC_MONITOR_EXITING
                           | PROC_IO_BITMAPS | PROC_MSR_BITMAPS | PROC_SECONDARY_CONTROLS
                           | PROC_TPR_SHADOW | PROC_TSC_OFFSETTING;
-    vmx_write(VMCS_PROC_CONTROLS, adjust_controls(proc_cap, 0, proc_require, "processor-based"));
+    vmx_write(
+        VMCS_PROC_CONTROLS, adjust_controls(caps->proc_cap, 0, proc_require, "processor-based")
+    );
     // RDMSRLIST and WRMSRLIST, which then exit at the MSRs the bitmaps trap
     // (SDM 325462-093 Vol. 3C, 28.1.3), where the guest's CPUID has them
     // (cpuid.c); IPI virtualisation joins them (vlapic.c).
-    if (control_allowed(proc_cap, PROC_TERTIARY_CONTROLS)) {
-        vmx_write(VMCS_TERTIARY_CONTROLS, proc3_cap & PROC3_MSR_LIST);
+    if (control_allowed(caps->proc_cap, PROC_TERTIARY_CONTROLS)) {
+        vmx_write(VMCS_TERTIARY_CONTROLS, caps->proc3_cap & PROC3_MSR_LIST);
         if (vmx_tertiary_allowed(PROC3_MSR_LIST)) {
             vmx_write(VMCS_PROC_CONTROLS, vmx_read(VMCS_PROC_CONTROLS) | PROC_TERTIARY_CONTROLS);
         }
@@ -761,19 +817,19 @@ void vmx_vcpu_power_on(struct vcpu *v) {
     uint32_t exit_want = EXIT_SAVE_DEBUG_CONTROLS;
     uint32_t entry_want = ENTRY_LOAD_DEBUG_CONTROLS;
     // Intel PT's trace without the hypervisor's exits in it.
-    if (pt_passthrough) {
+    if (caps->pt_passthrough) {
         proc2_require |= PROC2_PT_USE_GPA;
         proc2_want |= PROC2_CONCEAL_VMX_FROM_PT;
         exit_want |= EXIT_CLEAR_RTIT_CTL | EXIT_CONCEAL_VMX_FROM_PT;
         entry_want |= ENTRY_LOAD_RTIT_CTL | ENTRY_CONCEAL_VMX_FROM_PT;
     }
-    if (mpx_passthrough) {
+    if (caps->mpx_passthrough) {
         exit_want |= EXIT_CLEAR_BNDCFGS;
         entry_want |= ENTRY_LOAD_BNDCFGS;
     }
-    if (perf_global_switched) {
+    if (caps->perf_global_switched) {
         exit_want |= EXIT_LOAD_PERF_GLOBAL_CTRL
-                   | (perf_global_saved ? EXIT_SAVE_PERF_GLOBAL_CTRL : 0);
+                   | (caps->perf_global_saved ? EXIT_SAVE_PERF_GLOBAL_CTRL : 0);
         entry_want |= ENTRY_LOAD_PERF_GLOBAL_CTRL;
     }
     // The guest's CET state is the VMCS's, for the controls of its own VMX
@@ -783,7 +839,7 @@ void vmx_vcpu_power_on(struct vcpu *v) {
     if (vmx_cet_switched()) {
         entry_want |= ENTRY_LOAD_CET_STATE;
     }
-    if (lbr_switched) {
+    if (caps->lbr_switched) {
         exit_want |= EXIT_CLEAR_LBR_CTL;
         entry_want |= ENTRY_LOAD_LBR_CTL;
     }
@@ -791,7 +847,8 @@ void vmx_vcpu_power_on(struct vcpu *v) {
         proc2_require |= PROC2_VPID;
     }
     vmx_write(
-        VMCS_PROC_CONTROLS2, adjust_controls(proc2_cap, proc2_want, proc2_require, "secondary")
+        VMCS_PROC_CONTROLS2,
+        adjust_controls(caps->proc2_cap, proc2_want, proc2_require, "secondary")
     );
     // XSAVES and XRSTORS exit for the IA32_XSS bits the bitmap has (SDM
     // 325462-093 Vol. 3C, 27.6.20): none.
@@ -801,10 +858,12 @@ void vmx_vcpu_power_on(struct vcpu *v) {
 
     uint32_t exit_require = EXIT_HOST_ADDR_SPACE_SIZE | EXIT_ACK_INTR_ON_EXIT | EXIT_SAVE_EFER
                           | EXIT_LOAD_EFER | EXIT_SAVE_PAT | EXIT_LOAD_PAT;
-    vmx_write(VMCS_EXIT_CONTROLS, adjust_controls(exit_cap, exit_want, exit_require, "VM-exit"));
+    vmx_write(
+        VMCS_EXIT_CONTROLS, adjust_controls(caps->exit_cap, exit_want, exit_require, "VM-exit")
+    );
     vmx_write(
         VMCS_ENTRY_CONTROLS,
-        adjust_controls(entry_cap, entry_want, ENTRY_LOAD_EFER | ENTRY_LOAD_PAT, "VM-entry")
+        adjust_controls(caps->entry_cap, entry_want, ENTRY_LOAD_EFER | ENTRY_LOAD_PAT, "VM-entry")
     );
 
     vmx_write(VMCS_EXCEPTION_BITMAP, 0);
@@ -817,14 +876,14 @@ void vmx_vcpu_power_on(struct vcpu *v) {
     vmx_write(VMCS_ENTRY_INTR_INFO, 0);
     // Exits save the guest's IA32_RTIT_CTL and IA32_BNDCFGS here for entries
     // to load (SDM 325462-093 Vol. 3C, 30.3.1).
-    if (pt_passthrough) {
+    if (caps->pt_passthrough) {
         vmx_write(VMCS_GUEST_RTIT_CTL, 0);
     }
-    if (mpx_passthrough) {
+    if (caps->mpx_passthrough) {
         vmx_write(VMCS_GUEST_BNDCFGS, 0);
     }
     // IA32_LBR_CTL's reset value (SDM 325462-093 Vol. 4, Table 2-2).
-    if (lbr_switched) {
+    if (caps->lbr_switched) {
         vmx_write(VMCS_GUEST_LBR_CTL, 0);
     }
     // The SDM gives the CET state no value after a reset or INIT (325462-093
@@ -837,7 +896,7 @@ void vmx_vcpu_power_on(struct vcpu *v) {
     }
     // The guest's counters start as the firmware left them, and stop in the
     // hypervisor from now on.
-    if (perf_global_switched) {
+    if (caps->perf_global_switched) {
         vmx_write(VMCS_GUEST_PERF_GLOBAL_CTRL, rdmsr(MSR_IA32_PERF_GLOBAL_CTRL));
         wrmsr(MSR_IA32_PERF_GLOBAL_CTRL, 0);
     }
@@ -872,7 +931,7 @@ void vmx_async_access(uintptr_t gpa) {
     // as output to restricted memory does (SDM 325462-093 Vol. 3C, 36.3.10).
     // Outside the guest IA32_RTIT_CTL is 0, which lets IA32_RTIT_STATUS be
     // written.
-    uint64_t ctl = pt_passthrough ? vmx_read(VMCS_GUEST_RTIT_CTL) : 0;
+    uint64_t ctl = vc()->pt_passthrough ? vmx_read(VMCS_GUEST_RTIT_CTL) : 0;
     uint64_t status;
     if ((ctl & RTIT_CTL_TRACEEN) != 0 && rdmsr_safe(MSR_IA32_RTIT_STATUS, &status)) {
         wrmsr_safe(MSR_IA32_RTIT_STATUS, status | RTIT_STATUS_ERROR);
