@@ -363,7 +363,7 @@ void nsvm_init(void) {
     verify_paging_write = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_VPW) != 0;
     gaat = (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_GAAT) != 0;
     uint32_t sizes = cpuid(0x80000008, 0).ebx;
-    invlpgb_nested = svm_tlbictl && (sizes & CPUID_80000008_EBX_INVLPGB) != 0
+    invlpgb_nested = svm_caps()->tlbictl && (sizes & CPUID_80000008_EBX_INVLPGB) != 0
                   && (sizes & CPUID_80000008_EBX_INVLPGB_NESTED) != 0;
     pmc_virt = (cpuid(0x8000000a, 0).edx & SVM_FEATURE_PMC_VIRT) != 0;
     pmc_filter = pmc_virt && (cpuid(0x8000000a, 0).ecx & CPUID_8000000A_ECX_PMC_FILTER) != 0;
@@ -391,7 +391,7 @@ void nsvm_vcpu_init(struct vcpu *v) {
         .gif = true,
         .tsc_ratio = TSC_RATIO_ONE,
         .tsc_ratio_loaded = TSC_RATIO_ONE,
-        .vm_cr = svm_firmware_vm_cr & (VM_CR_DPD | VM_CR_DIS_A20M | VM_CR_LOCK),
+        .vm_cr = svm_caps()->firmware_vm_cr & (VM_CR_DPD | VM_CR_DIS_A20M | VM_CR_LOCK),
         .vmcb01 = v->vmcb,
         .vmcb01_pa = v->vmcb_pa
     };
@@ -436,7 +436,7 @@ void nsvm_vcpu_power_on(struct vcpu *v) {
         .gif = true,
         .tsc_ratio = TSC_RATIO_ONE,
         .tsc_ratio_loaded = TSC_RATIO_ONE,
-        .vm_cr = svm_firmware_vm_cr & (VM_CR_DPD | VM_CR_DIS_A20M | VM_CR_LOCK),
+        .vm_cr = svm_caps()->firmware_vm_cr & (VM_CR_DPD | VM_CR_DIS_A20M | VM_CR_LOCK),
         .vmcb01 = v->vmcb,
         .vmcb01_pa = v->vmcb_pa,
         .vmcb02 = n->vmcb02,
@@ -463,7 +463,7 @@ static bool shadow_stacks(void) {
 // virtualises it: VMCB01's while VMCB02's is the guest's guest's own.
 static void set_gif(struct vcpu *v, struct nsvm *n, bool on) {
     n->gif = on;
-    if (svm_vgif) {
+    if (svm_caps()->vgif) {
         bool l2s = n->in_l2 && n->vgif12;
         struct vmcb_control *c = l2s ? &n->vmcb01->control : &v->vmcb->control;
         c->vintr = on ? c->vintr | SVM_VINTR_GIF : c->vintr & ~SVM_VINTR_GIF;
@@ -472,7 +472,7 @@ static void set_gif(struct vcpu *v, struct nsvm *n, bool on) {
 
 void nsvm_sync_gif(struct vcpu *v) {
     struct nsvm *n = v->nsvm;
-    if (n != NULL && !n->in_l2 && svm_vgif) {
+    if (n != NULL && !n->in_l2 && svm_caps()->vgif) {
         n->gif = (n->vmcb01->control.vintr & SVM_VINTR_GIF) != 0;
     }
 }
@@ -489,14 +489,14 @@ static void l1_intercepts(struct vcpu *v, struct nsvm *n) {
     struct vmcb_control *c = &n->vmcb01->control;
     struct cpu *cpu = v->cpu;
     uint32_t misc = c->intercept_misc2 & ~(gif | vls);
-    if (!n->svme || !svm_vls) {
+    if (!n->svme || !svm_caps()->vls) {
         misc |= vls;
     }
-    if (!n->svme || !svm_vgif) {
+    if (!n->svme || !svm_caps()->vgif) {
         misc |= gif;
     } else if (!n->gif
             && (atomic_load_explicit(&cpu->init_pending, memory_order_acquire)
-             || (!svm_vnmi && event_nmi_waiting(v)))) {
+             || (!svm_caps()->vnmi && event_nmi_waiting(v)))) {
         misc |= SVM_INTERCEPT_STGI;
     }
     c->intercept_misc2 = misc;
@@ -523,7 +523,7 @@ bool nsvm_svme(struct vcpu *v) {
 static void svme_gp_intercept(struct nsvm *n) {
     uint32_t gp = (uint32_t)1 << VECTOR_GP;
     struct vmcb_control *c = n->in_l2 ? &n->vmcb02->control : &n->vmcb01->control;
-    bool intercept = !svm_vmcb_addr_check
+    bool intercept = !svm_caps()->vmcb_addr_check
                   || (n->in_l2 ? !n->svme02 || (n->intercepts[2] & gp) != 0 : !n->svme);
     if (intercept) {
         c->intercept_exceptions |= gp;
@@ -587,8 +587,8 @@ struct cpuid_regs nsvm_cpuid(void) {
                       | SVM_FEATURE_SVML | SVM_FEATURE_IDLE_HLT
                       | SVM_FEATURE_BUS_LOCK_THRESHOLD | SVM_FEATURE_HOST_MCE_OVERRIDE
                       | SVM_FEATURE_V_SPEC_CTRL | (ssscheck ? SVM_FEATURE_SSSCHECK : 0)
-                      | (svm_vls ? SVM_FEATURE_VLS : 0) | (svm_vnmi ? SVM_FEATURE_VNMI : 0)
-                      | SVM_FEATURE_AVIC | SVM_FEATURE_X2AVIC
+                      | (svm_caps()->vls ? SVM_FEATURE_VLS : 0) | SVM_FEATURE_AVIC
+                      | (svm_caps()->vnmi ? SVM_FEATURE_VNMI : 0) | SVM_FEATURE_X2AVIC
                       | SVM_FEATURE_EXT_LVT_AVIC_ACCESS;
     return (struct cpuid_regs){
         svm.eax & (0xff | (gaat ? CPUID_8000000A_EAX_GAAT_PREFIX : 0)), nasid - 1,
@@ -645,7 +645,7 @@ bool nsvm_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
         return true;
     }
     // The key is kept secret (APM 24593 rev. 3.46, 15.31.1).
-    if (msr == MSR_SVM_KEY && svm_svml) {
+    if (msr == MSR_SVM_KEY && svm_caps()->svml) {
         *value = 0;
         return true;
     }
@@ -695,7 +695,7 @@ bool nsvm_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
     }
     // A write sets the key while VM_CR.LOCK is clear, and else clears LOCK
     // where it matches a key other than 0 (APM 24593 rev. 3.46, 15.31.1).
-    if (msr == MSR_SVM_KEY && svm_svml) {
+    if (msr == MSR_SVM_KEY && svm_caps()->svml) {
         if ((n->vm_cr & VM_CR_LOCK) == 0) {
             n->svm_key = value;
         } else if (value == n->svm_key && value != 0) {
@@ -798,7 +798,7 @@ static void switch_vmcb(struct vcpu *v, struct nsvm *n, bool to_l2) {
         v->vmcb->control.tlb_control = SVM_TLB_FLUSH_ALL;
         from->control.tlb_control = 0;
     }
-    if (svm_v_spec_ctrl) {
+    if (svm_caps()->v_spec_ctrl) {
         spec_ctrl_switch(n, to_l2);
     }
     n->in_l2 = to_l2;
@@ -878,7 +878,7 @@ static void exit_to_l1(
     if (n->npt) {
         s12->g_pat = s02->g_pat;
     }
-    if (svm_v_spec_ctrl) {
+    if (svm_caps()->v_spec_ctrl) {
         s12->spec_ctrl = s02->spec_ctrl;
     }
     if (n->pmc) {
@@ -919,13 +919,13 @@ static void exit_to_l1(
     // The next RIP of an exit the processor made, which it saves for the
     // instructions it intercepts, and 0 for the hypervisor's own exits (APM
     // 24593 rev. 3.46, 15.7.1).
-    if (svm_nrips) {
+    if (svm_caps()->nrips) {
         c12->nrip = hardware ? c02->nrip : 0;
     }
     // The bytes of the instruction whose data access made a nested page fault
     // or a page fault, which the processor fetched for the exit that led here;
     // every other exit clears their count (APM 24593 rev. 3.46, 15.8.4).
-    if (svm_decode_assists) {
+    if (svm_caps()->decode_assists) {
         bool fault = code == SVM_EXIT_NPF || code == SVM_EXIT_EXCEPTION_BASE + VECTOR_PF;
         uint32_t last = atomic_load_explicit(&v->last_exit, memory_order_relaxed);
         bool fetched = last == SVM_EXIT_NPF || last == SVM_EXIT_EXCEPTION_BASE + VECTOR_PF;
@@ -938,7 +938,7 @@ static void exit_to_l1(
     // What the guest's guest left of the guest's NMIs: blocked as the
     // processor still has them, and one injected but not taken still pending.
     struct vmcb *vmcb01 = n->vmcb01;
-    if (svm_vnmi && !n->vnmi12) {
+    if (svm_caps()->vnmi && !n->vnmi12) {
         if ((c02->vintr & SVM_VINTR_NMI) != 0) {
             v->nmi_pending = true;
         }
@@ -947,7 +947,7 @@ static void exit_to_l1(
     }
     copy_lbrs(n->lbrv ? s12 : &vmcb01->save, s02);
     copy_shared_state(vmcb01, vmcb02, !n->fred12);
-    if (svm_eraps) {
+    if (svm_caps()->eraps) {
         vmcb01->control.rap_control |= SVM_RAP_CLEAR;
     }
     avic_leave(n);
@@ -1066,7 +1066,7 @@ static bool vmcb12_valid(struct vcpu *v, const struct vmcb *vmcb12) {
     }
     // NMI virtualisation needs the NMI intercept (APM 24593 rev. 3.46,
     // 15.21.10).
-    if (svm_vnmi && (c->vintr & SVM_VINTR_NMI_ENABLE) != 0
+    if (svm_caps()->vnmi && (c->vintr & SVM_VINTR_NMI_ENABLE) != 0
      && (c->intercept_misc1 & SVM_INTERCEPT_NMI) == 0) {
         return false;
     }
@@ -1589,7 +1589,7 @@ static uint64_t npt02_fill(struct nsvm *n, uintptr_t gpa, const struct npt12_wal
         // (APM 24593 rev. 3.46, 15.16.1).
         struct vmcb_control *c = &n->vmcb02->control;
         if (c->tlb_control != SVM_TLB_FLUSH_ALL) {
-            c->tlb_control = svm_flush_by_asid ? SVM_TLB_FLUSH_ASID : SVM_TLB_FLUSH_ALL;
+            c->tlb_control = svm_caps()->flush_by_asid ? SVM_TLB_FLUSH_ASID : SVM_TLB_FLUSH_ALL;
         }
     }
     *slot = npt02_leaf(n, w, hpa, prot, memtype, level);
@@ -1989,18 +1989,18 @@ static void prepare_vmcb02(struct nsvm *n) {
     // it has them, and the INVPCID one.
     uint32_t invlpgb = n->vmcb01->control.intercept_misc3 & SVM_INTERCEPT_INVLPGB;
     n->intercepts[5] &= (invlpgb != 0 ? SVM_INTERCEPT_INVLPGB | SVM_INTERCEPT_INVLPGB_ILLEGAL : 0)
-                      | (svm_tlbictl ? SVM_INTERCEPT_TLBSYNC : 0)
+                      | (svm_caps()->tlbictl ? SVM_INTERCEPT_TLBSYNC : 0)
                       | (idle_hlt ? SVM_INTERCEPT_IDLE_HLT : 0)
                       | (bus_lock_threshold ? SVM_INTERCEPT_BUS_LOCK : 0)
                       | SVM_INTERCEPT_INVPCID;
     n->vintr12 = c12->vintr;
     n->window = false;
     n->tsc_offset12 = c12->tsc_offset;
-    n->vnmi12 = svm_vnmi && (c12->vintr & SVM_VINTR_NMI_ENABLE) != 0;
-    n->vgif12 = svm_vgif && (c12->vintr & SVM_VINTR_GIF_ENABLE) != 0;
+    n->vnmi12 = svm_caps()->vnmi && (c12->vintr & SVM_VINTR_NMI_ENABLE) != 0;
+    n->vgif12 = svm_caps()->vgif && (c12->vintr & SVM_VINTR_GIF_ENABLE) != 0;
     // Virtual VMLOAD and VMSAVE need VMCB12's nested paging and the guest in
     // 64-bit mode (APM 24593 rev. 3.46, 15.33.1).
-    bool vls = svm_vls && (c12->virt_ext & SVM_VIRT_EXT_VLS) != 0;
+    bool vls = svm_caps()->vls && (c12->virt_ext & SVM_VIRT_EXT_VLS) != 0;
     n->vls12 = vls && (c12->np_enable & SVM_NP_ENABLE) != 0 && (vmcb01->save.efer & EFER_LMA) != 0
             && (vmcb01->save.cs.attrib & VCPU_SEG_L) != 0;
     n->vls12_refused = vls && !n->vls12;
@@ -2032,7 +2032,8 @@ static void prepare_vmcb02(struct nsvm *n) {
     // every ASID where bit 0 is set, as where TLB_CONTROL was a flag (APM
     // 24593 rev. 3.46, 15.16.1), but for one of every ASID VMCB02 still owes.
     uint8_t flush = c12->tlb_control;
-    if (!svm_flush_by_asid || (flush != SVM_TLB_FLUSH_ASID && flush != SVM_TLB_FLUSH_ASID_LOCAL)) {
+    if (!svm_caps()->flush_by_asid
+     || (flush != SVM_TLB_FLUSH_ASID && flush != SVM_TLB_FLUSH_ASID_LOCAL)) {
         flush = (flush & 1) != 0 ? SVM_TLB_FLUSH_ALL : 0;
     }
     if (c->tlb_control == 0) {
@@ -2049,7 +2050,9 @@ static void prepare_vmcb02(struct nsvm *n) {
     // The predictor's entries from the guest are the guest's guest's to have
     // cleared, as Linux 7.3's KVM has it (nested.c,
     // nested_vmcb02_prepare_control()).
-    c->rap_control = svm_eraps ? (c12->rap_control & SVM_RAP_ALLOW_LARGER) | SVM_RAP_CLEAR : 0;
+    c->rap_control = svm_caps()->eraps
+                   ? (c12->rap_control & SVM_RAP_ALLOW_LARGER) | SVM_RAP_CLEAR
+                   : 0;
     // VMCB12's NMI virtualisation and virtual GIF where the guest enables them
     // for its guest, else the hypervisor's, for the guest's own NMIs and flag
     // (APM 24593 rev. 3.46, 15.21.10 and 15.33.2).
@@ -2068,7 +2071,7 @@ static void prepare_vmcb02(struct nsvm *n) {
     c->exitintinfo = 0;
     // VMCB12's TlbiCtl, where the processor has it.
     c->np_enable = (vmcb01->control.np_enable & ~SVM_NP_INVLPGB)
-                 | (svm_tlbictl ? c12->np_enable & SVM_NP_INVLPGB : 0);
+                 | (svm_caps()->tlbictl ? c12->np_enable & SVM_NP_INVLPGB : 0);
     c->n_cr3 = gpt_root();
     if (n->npt) {
         const struct vmcb_save *s01 = &vmcb01->save;
@@ -2121,7 +2124,7 @@ static void prepare_vmcb02(struct nsvm *n) {
     if ((*owed & bit) != 0) {
         *owed &= ~bit;
         if (c->tlb_control != SVM_TLB_FLUSH_ALL) {
-            c->tlb_control = svm_flush_by_asid ? SVM_TLB_FLUSH_ASID : SVM_TLB_FLUSH_ALL;
+            c->tlb_control = svm_caps()->flush_by_asid ? SVM_TLB_FLUSH_ASID : SVM_TLB_FLUSH_ALL;
         }
     }
     // FRED's nested-exception bit is not reserved where the guest's guest has
@@ -2131,7 +2134,7 @@ static void prepare_vmcb02(struct nsvm *n) {
     // Software interrupts injected take their return address from here (APM
     // 24593 rev. 3.46, 15.20): VMCB12's where the guest has NRIP saving, else
     // its RIP, which the guest moved past the instruction itself.
-    c->nrip = svm_nrips ? c12->nrip : s12->rip;
+    c->nrip = svm_caps()->nrips ? c12->nrip : s12->rip;
     // VMCB12's PMC virtualisation and its event filtering, where the processor
     // has them.
     n->pmc = pmc_virt && (c12->virt_ext & SVM_VIRT_EXT_PMC) != 0;
@@ -2175,13 +2178,13 @@ static void prepare_vmcb02(struct nsvm *n) {
     s->rax = s12->rax;
     // Without nested paging of its own, the guest's guest has the guest's PAT.
     s->g_pat = n->npt ? s12->g_pat : vmcb01->save.g_pat;
-    if (svm_v_spec_ctrl) {
+    if (svm_caps()->v_spec_ctrl) {
         s->spec_ctrl = s12->spec_ctrl;
     }
     if (n->pmc) {
         copy_pmcs(s, s12);
     }
-    n->lbrv = svm_lbr_virtualisation && (c12->virt_ext & SVM_VIRT_EXT_LBR) != 0;
+    n->lbrv = svm_caps()->lbr_virtualisation && (c12->virt_ext & SVM_VIRT_EXT_LBR) != 0;
     copy_lbrs(s, n->lbrv ? s12 : &vmcb01->save);
     if (n->lbrv) {
         s->dbgctl &= debugctl_bits;
@@ -2206,7 +2209,7 @@ static uint64_t rax_address(struct vcpu *v, const struct insn *insn) {
 // processor has SVM-Lock, or outside protected mode, #GP above CPL 0.
 static bool allowed(struct vcpu *v, bool lockable) {
     struct vmcb_save *s = &v->vmcb->save;
-    bool svme = nsvm_svme(v) || (lockable && svm_svml);
+    bool svme = nsvm_svme(v) || (lockable && svm_caps()->svml);
     if (!svme || (s->cr0 & CR0_PE) == 0 || (s->rflags & RFLAGS_VM) != 0) {
         vcpu_inject_exception(v, VECTOR_UD, false, 0);
         return false;
@@ -2244,7 +2247,7 @@ static void vmrun(struct vcpu *v, struct nsvm *n) {
     }
     struct vmcb *vmcb01 = n->vmcb01;
     uint64_t rip = vmcb01->save.rip;
-    uint64_t next = svm_nrips ? vmcb01->control.nrip : rip + insn.length;
+    uint64_t next = svm_caps()->nrips ? vmcb01->control.nrip : rip + insn.length;
     if ((next >> 32) != (rip >> 32)
      && ((vmcb01->save.efer & EFER_LMA) == 0 || (vmcb01->save.cs.attrib & VCPU_SEG_L) == 0)) {
         next = (uint32_t)next;
@@ -2263,7 +2266,7 @@ static void vmrun(struct vcpu *v, struct nsvm *n) {
     }
     // A virtual NMI for the guest that it did not take yet is the guest's
     // guest's to take or exit on.
-    if (svm_vnmi && (vmcb01->control.vintr & SVM_VINTR_NMI) != 0) {
+    if (svm_caps()->vnmi && (vmcb01->control.vintr & SVM_VINTR_NMI) != 0) {
         vmcb01->control.vintr &= ~SVM_VINTR_NMI;
         v->nmi_pending = true;
     }
@@ -2322,7 +2325,7 @@ static void invlpga(struct vcpu *v) {
 // processor has TlbiCtl (APM 24594 rev. 3.39, INVLPGB).
 bool nsvm_tlbi_enabled(struct vcpu *v) {
     struct nsvm *n = v->nsvm;
-    return n == NULL || !n->in_l2 || !svm_tlbictl
+    return n == NULL || !n->in_l2 || !svm_caps()->tlbictl
         || (n->copy.control.np_enable & SVM_NP_INVLPGB) != 0;
 }
 
@@ -2721,7 +2724,7 @@ bool nsvm_l2_exit(struct vcpu *v) {
     // first (APM 24593 rev. 3.46, Table 15-7), and STGI and SKINIT where the
     // processor has SVM-Lock (15.31), and their #GP outside CPL 0 is #UD too
     // (svm.c); the guest may intercept #UD instead.
-    bool lockable = svm_svml && (code == SVM_EXIT_STGI || code == SVM_EXIT_SKINIT);
+    bool lockable = svm_caps()->svml && (code == SVM_EXIT_STGI || code == SVM_EXIT_SKINIT);
     if (!n->svme02 && !lockable && (code == SVM_EXIT_VMRUN || code == SVM_EXIT_INVLPGA
                                  || (code >= SVM_EXIT_VMLOAD && code <= SVM_EXIT_SKINIT))) {
         vcpu_inject_exception(v, VECTOR_UD, false, 0);
@@ -2797,7 +2800,7 @@ bool nsvm_inject_again(struct vcpu *v, uint64_t event) {
      || v->vmcb->save.rip != n->copy.save.rip) {
         return false;
     }
-    v->vmcb->control.nrip = svm_nrips ? n->copy.control.nrip : n->copy.save.rip;
+    v->vmcb->control.nrip = svm_caps()->nrips ? n->copy.control.nrip : n->copy.save.rip;
     return true;
 }
 
@@ -2873,7 +2876,7 @@ bool nsvm_halt_ends(struct vcpu *v) {
         return true;
     }
     uint64_t vintr = v->vmcb->control.vintr;
-    if (svm_vnmi && (vintr & (SVM_VINTR_NMI | SVM_VINTR_NMI_MASK)) == SVM_VINTR_NMI) {
+    if (svm_caps()->vnmi && (vintr & (SVM_VINTR_NMI | SVM_VINTR_NMI_MASK)) == SVM_VINTR_NMI) {
         return true;
     }
     if ((irq_extint_pending(v) || vlapic_pending(v) >= 0) && l1_interrupts_open(v, n)) {

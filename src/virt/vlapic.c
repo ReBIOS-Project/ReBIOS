@@ -410,7 +410,7 @@ void vlapic_init(void) {
             pid_table = page_alloc(page_count((pid_table_last + 1) * 8));
         }
     }
-    if (!virt_vmx && svm_avic) {
+    if (!virt_vmx && svm_caps()->avic) {
         // RAM, as AVIC may fail to redirect accesses to MMIO (AMD 56683 rev.
         // 1.08, erratum 1308).
         uint8_t *page = page_alloc(1);
@@ -426,7 +426,7 @@ void vlapic_init(void) {
     for (size_t msr = MSR_X2APIC_FIRST; msr <= MSR_X2APIC_LAST; msr++) {
         virt_intercept_msr(msr, true, true);
     }
-    if (x2apic_virtualisation || svm_x2avic) {
+    if (x2apic_virtualisation || svm_caps()->x2avic) {
         for (size_t i = 0; i < ARRAY_COUNT(x2apic_passed_reads); i++) {
             uint32_t reg = x2apic_passed_reads[i];
             if (lvt_reg_present(reg)) {
@@ -439,7 +439,7 @@ void vlapic_init(void) {
         for (size_t i = 0; i < ARRAY_COUNT(x2apic_passed_writes); i++) {
             virt_x2apic_msr_passed(MSR_X2APIC_FIRST + (x2apic_passed_writes[i] >> 4), false, true);
         }
-        if (svm_x2avic) {
+        if (svm_caps()->x2avic) {
             virt_x2apic_msr_passed(MSR_X2APIC_ICR, false, true);
         }
     }
@@ -863,7 +863,7 @@ static bool avic_decide(bool *map) {
     // The IDs its tables hold in the modes (APM 24593 rev. 3.45, 15.29.4.3),
     // all of which xAPIC mode's broadcasts are to reach, and, before x2AVIC,
     // the 8-bit IDs its doorbells name (APM 24593 rev. 3.45, Figure 15-22).
-    if (max_id > (svm_x2avic && !any_xapic ? X2AVIC_MAX_ID : AVIC_MAX_ID)) {
+    if (max_id > (svm_caps()->x2avic && !any_xapic ? X2AVIC_MAX_ID : AVIC_MAX_ID)) {
         want = false;
     }
     // Its table matches 8-bit IDs, and 4-bit ones match alike while every
@@ -931,7 +931,7 @@ static int avic_mode_for(struct vcpu *v) {
     if (!x2apic(v->vlapic)) {
         return AVIC_XAPIC;
     }
-    return svm_x2avic ? AVIC_X2APIC : AVIC_HYBRID;
+    return svm_caps()->x2avic ? AVIC_X2APIC : AVIC_HYBRID;
 }
 
 static void avic_switch(struct vcpu *v, int mode) {
@@ -2263,7 +2263,8 @@ void vlapic_avic_ipi_exit(struct vcpu *v, uint64_t info1, uint64_t info2) {
 }
 
 static bool avic_trapped(uint32_t offset) {
-    if (svm_avic_ext_lvt_reads && offset >= APIC_EILVT && offset < eilvt_reg(APIC_EILVT_MAX)) {
+    if (svm_caps()->avic_ext_lvt_reads && offset >= APIC_EILVT
+     && offset < eilvt_reg(APIC_EILVT_MAX)) {
         return true;
     }
     for (size_t i = 0; i < ARRAY_COUNT(avic_trapped_writes); i++) {

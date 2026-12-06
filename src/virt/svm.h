@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdnoreturn.h>
+#include <sys/cpu.h>
 
 // VMCB layout (APM 24593 rev. 3.45, Appendix B).
 struct vmcb_control {
@@ -505,55 +506,88 @@ _Static_assert(
 
 struct vcpu;
 
-// Whether the hypervisor works around AMD's erratum 383 (41322 rev. 3.92) with
-// DC_CFG.
-extern bool svm_erratum_383;
-// Whether VMRUN and #VMEXIT switch DebugCtl and the last branch records.
-extern bool svm_lbr_virtualisation;
-extern bool svm_nrips;
-// Exits report the operands of the instructions they intercept, and the bytes
-// of those whose data accesses fault (APM 24593 rev. 3.46, 15.8).
-extern bool svm_decode_assists;
-// The processor keeps the guest's NMI blocking and takes a virtual NMI when
-// the guest can (APM 24593 rev. 3.45, 15.21.10), with GIF virtualised, as
-// Linux 7.3's KVM has it.
-extern bool svm_vnmi;
-// The processor holds virtual interrupts back under a virtual GIF, which the
-// guest's CLGI and STGI change where they do not exit (APM 24593 rev. 3.46,
-// 15.33.2).
-extern bool svm_vgif;
-// The guest's VMLOAD and VMSAVE run on the processor where they do not exit,
-// with addresses in the guest's physical memory (APM 24593 rev. 3.46,
-// 15.33.1).
-extern bool svm_vls;
-// VMRUN, VMLOAD, and VMSAVE exit on their intercepts whatever their address,
-// rather than raising #GP at addresses the processor reserves.
-extern bool svm_vmcb_addr_check;
-// SVM-Lock: the SVM key can clear VM_CR.LOCK, and STGI and SKINIT need no
-// EFER.SVME (APM 24593 rev. 3.46, 15.31).
-extern bool svm_svml;
-// The processor's AVIC (APM 24593 rev. 3.45, 15.29), where it can be used, and
-// whether it runs x2APIC mode's MSRs too (APM 24593 rev. 3.45, 15.29.10).
-extern bool svm_avic;
-extern bool svm_x2avic;
-// AVIC reads AMD's extended LVT entries from the backing page and traps writes
-// to them, where it otherwise faults on both (APM 24593 rev. 3.46, Table
-// 15-22; APM 24594 rev. 3.39, CPUID Fn8000_000A_EDX[ExtLvtAvicAccessChg]).
-extern bool svm_avic_ext_lvt_reads;
-// TLB_CONTROL can flush one ASID's translations, and the processor's return
-// address predictor is the guest's to have cleared (svm.c).
-extern bool svm_flush_by_asid;
-extern bool svm_eraps;
-// IA32_SPEC_CTRL has a guest register, which VMRUN loads from the VMCB and
-// #VMEXIT saves there, and which is in effect ORed with the host register
-// while the guest runs (APM 24593 rev. 3.46, 15.37.1).
-extern bool svm_v_spec_ctrl;
-// TlbiCtl: the hypervisor enables its guests' INVLPGB and TLBSYNC, which run
-// without it on processors that lack it, and TLBSYNC can be intercepted (APM
-// 24593 rev. 3.46, Table B-1).
-extern bool svm_tlbictl;
-// The processor's VM_CR as the firmware left it.
-extern uint64_t svm_firmware_vm_cr;
+// What a processor's SVM has, from its own CPUID and MSRs: each processor
+// reads its own, as a hybrid processor's cores may differ.
+struct svm_caps {
+    // Whether the hypervisor works around AMD's erratum 383 (41322 rev. 3.92)
+    // with DC_CFG.
+    bool erratum_383;
+    // Whether VMRUN and #VMEXIT switch DebugCtl and the last branch records.
+    bool lbr_virtualisation;
+    bool nrips;
+    // Exits report the operands of the instructions they intercept, and the
+    // bytes of those whose data accesses fault (APM 24593 rev. 3.46, 15.8).
+    bool decode_assists;
+    // The processor keeps the guest's NMI blocking and takes a virtual NMI
+    // when the guest can (APM 24593 rev. 3.45, 15.21.10), with GIF
+    // virtualised, as Linux 7.3's KVM has it.
+    bool vnmi;
+    // The processor holds virtual interrupts back under a virtual GIF, which
+    // the guest's CLGI and STGI change where they do not exit (APM 24593 rev.
+    // 3.46, 15.33.2).
+    bool vgif;
+    // The guest's VMLOAD and VMSAVE run on the processor where they do not
+    // exit, with addresses in the guest's physical memory (APM 24593 rev.
+    // 3.46, 15.33.1).
+    bool vls;
+    // VMRUN, VMLOAD, and VMSAVE exit on their intercepts whatever their
+    // address, rather than raising #GP at addresses the processor reserves.
+    bool vmcb_addr_check;
+    // SVM-Lock: the SVM key can clear VM_CR.LOCK, and STGI and SKINIT need no
+    // EFER.SVME (APM 24593 rev. 3.46, 15.31).
+    bool svml;
+    // The processor's AVIC (APM 24593 rev. 3.45, 15.29), where it can be used,
+    // and whether it runs x2APIC mode's MSRs too (APM 24593 rev. 3.45,
+    // 15.29.10).
+    bool avic;
+    bool x2avic;
+    // AVIC reads AMD's extended LVT entries from the backing page and traps
+    // writes to them, where it otherwise faults on both (APM 24593 rev. 3.46,
+    // Table 15-22; APM 24594 rev. 3.39, CPUID
+    // Fn8000_000A_EDX[ExtLvtAvicAccessChg]).
+    bool avic_ext_lvt_reads;
+    // TLB_CONTROL can flush the guest's ASID alone (APM 24593 rev. 3.45, Table
+    // 15-9), sparing the host's translations.
+    bool flush_by_asid;
+    // With ERAPS the guest counts on the processor to clear the return address
+    // predictor wherever its TLB is flushed (APM 24593 rev. 3.45, 3.2.9):
+    // VMRUN clears it where the hypervisor changes the guest's paging, and the
+    // guest gets the whole predictor (APM 24593 rev. 3.45, 15.37.2).
+    bool eraps;
+    // IA32_SPEC_CTRL has a guest register, which VMRUN loads from the VMCB and
+    // #VMEXIT saves there, and which is in effect ORed with the host register
+    // while the guest runs (APM 24593 rev. 3.46, 15.37.1).
+    bool v_spec_ctrl;
+    // TlbiCtl: the hypervisor enables its guests' INVLPGB and TLBSYNC, which
+    // run without it on processors that lack it, and TLBSYNC can be
+    // intercepted (APM 24593 rev. 3.46, Table B-1). TLBSYNC needs no
+    // intercept, as INVLPGB's broadcast takes the guest's ASID, the same on
+    // every vCPU (APM 24594 rev. 3.39, INVLPGB); INVLPGB itself exits, for its
+    // faults.
+    bool tlbictl;
+    bool invlpgb;
+    uint32_t invlpgb_count_max;
+    // The processor's VM_CR as the firmware left it.
+    uint64_t firmware_vm_cr;
+    bool vmcb_clean_bits;
+    // HLT exits only where no virtual interrupt waits, which the guest would
+    // take at once (APM 24593 rev. 3.46, 15.9).
+    bool idle_hlt;
+    // Zen 1 can leave the quotient of the hypervisor's last division where the
+    // guest's next division by zero reads it, until a division of 0 by 1
+    // replaces it, as Linux 7.3's KVM has it before VMRUN
+    // (svm_vcpu_enter_exit(), amd_clear_divider()).
+    bool divider_clear;
+};
+
+extern const struct svm_caps svm_caps_none;
+
+// The processor's own, which is the vCPU's own on the processor it runs on;
+// none at all where the hypervisor uses VMX.
+static inline const struct svm_caps *svm_caps(void) {
+    const struct svm_caps *c = this_cpu()->svm;
+    return c != NULL ? c : &svm_caps_none;
+}
 
 // The same as vmx_unusable() for SVM.
 const char *svm_unusable(bool *in_setup);

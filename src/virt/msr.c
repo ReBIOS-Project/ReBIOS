@@ -461,7 +461,7 @@ void msr_init(void) {
         virt_intercept_msr(MSR_IA32_BIOS_UPDT_TRIG, false, true);
     } else {
         virt_intercept_msr(MSR_AMD_PATCH_LOADER, false, true);
-        if (svm_erratum_383) {
+        if (svm_caps()->erratum_383) {
             virt_intercept_msr(MSR_DC_CFG, false, true);
         }
         virt_intercept_msr(MSR_AMD_HWCR, true, true);
@@ -472,7 +472,7 @@ void msr_init(void) {
                 virt_intercept_msr(msr, false, true);
             }
         }
-        if (!svm_lbr_virtualisation) {
+        if (!svm_caps()->lbr_virtualisation) {
             lbr_hidden = true;
             virt_intercept_msr(MSR_IA32_DEBUGCTL, false, true);
             for (size_t msr = MSR_LAST_BRANCH_FROM_IP; msr <= MSR_LAST_INT_TO_IP; msr++) {
@@ -1159,7 +1159,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
         }
         case MSR_DC_CFG: {
             // AMD's erratum 383 workaround (41322 rev. 3.92) stays on (svm.c).
-            if (virt_vmx || !svm_erratum_383) {
+            if (virt_vmx || !svm_caps()->erratum_383) {
                 return false;
             }
             *fault = !wrmsr_safe(msr, value | DC_CFG_ERRATUM_383);

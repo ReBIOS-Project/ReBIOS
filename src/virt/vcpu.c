@@ -252,13 +252,13 @@ uint64_t vcpu_debugctl(struct vcpu *v) {
     if (virt_vmx) {
         return vmx_read(VMCS_GUEST_DEBUGCTL);
     }
-    return svm_lbr_virtualisation ? v->vmcb->save.dbgctl : rdmsr(MSR_IA32_DEBUGCTL);
+    return svm_caps()->lbr_virtualisation ? v->vmcb->save.dbgctl : rdmsr(MSR_IA32_DEBUGCTL);
 }
 
 static void set_guest_debugctl(struct vcpu *v, uint64_t value) {
     if (virt_vmx) {
         vmx_write(VMCS_GUEST_DEBUGCTL, value);
-    } else if (svm_lbr_virtualisation) {
+    } else if (svm_caps()->lbr_virtualisation) {
         v->vmcb->save.dbgctl = value;
     } else {
         wrmsr(MSR_IA32_DEBUGCTL, value);
@@ -1193,7 +1193,7 @@ void vcpu_skip_instruction(struct vcpu *v) {
         vcpu_advance(v, (unsigned int)vmx_read(VMCS_EXIT_INSTR_LEN));
         return;
     }
-    if (svm_nrips) {
+    if (svm_caps()->nrips) {
         vcpu_advance(v, (unsigned int)(v->vmcb->control.nrip - v->vmcb->save.rip));
         return;
     }

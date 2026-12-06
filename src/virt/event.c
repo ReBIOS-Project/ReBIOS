@@ -280,7 +280,7 @@ static bool deliver_nmi(struct vcpu *v) {
     }
     // The processor takes it once the guest can; one pending there already
     // stands for this one too, as a processor holds one NMI back at most.
-    if (!virt_vmx && svm_vnmi) {
+    if (!virt_vmx && svm_caps()->vnmi) {
         v->vmcb->control.vintr |= SVM_VINTR_NMI;
         (void)event_nmi_take(v);
         return false;
@@ -395,7 +395,7 @@ static void interrupt_window(struct vcpu *v, int class) {
     // sets it, intercepted, is the window, but where the processor holds the
     // window's virtual interrupt back under its copy of the flag itself (APM
     // 24593 rev. 3.46, 15.33.2).
-    if (!nsvm_gif(v) && !svm_vgif) {
+    if (!nsvm_gif(v) && !svm_caps()->vgif) {
         class = WINDOW_OFF;
     }
     struct vmcb_control *c = &v->vmcb->control;
@@ -440,7 +440,7 @@ bool event_wait_ends(struct vcpu *v, bool masked) {
     if (event_nmi_waiting(v) || atomic_load_explicit(&cpu->init_pending, memory_order_acquire)) {
         return true;
     }
-    if (!virt_vmx && svm_vnmi
+    if (!virt_vmx && svm_caps()->vnmi
      && (v->vmcb->control.vintr & (SVM_VINTR_NMI | SVM_VINTR_NMI_MASK)) == SVM_VINTR_NMI) {
         return true;
     }

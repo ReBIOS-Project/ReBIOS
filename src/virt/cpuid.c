@@ -493,7 +493,7 @@ static struct cpuid_regs masked(uint32_t leaf, uint32_t subleaf) {
     r.ecx &= bits->keep[2];
     r.edx &= bits->keep[3];
     // SVM's FRED needs its NMI virtualisation (AMD 69191 rev. 1.10).
-    if (leaf == 7 && subleaf == 1 && !virt_vmx && !svm_vnmi) {
+    if (leaf == 7 && subleaf == 1 && !virt_vmx && !svm_caps()->vnmi) {
         r.eax &= ~CPUID_7_1_EAX_FRED;
     }
     return r;

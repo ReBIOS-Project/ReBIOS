@@ -137,7 +137,7 @@ static void bsp_main(void *arg) {
     smp_start_aps();
     vga_cpus_started();
     ioapic_init();
-    remap_init(!virt_vmx && svm_avic, VLAPIC_KICK_VECTOR);
+    remap_init(!virt_vmx && svm_caps()->avic, VLAPIC_KICK_VECTOR);
     vioapic_init();
     irq_init();
     // The legacy devices' emulations ask the namespace which real ones exist.
