@@ -45,6 +45,10 @@ struct remap_target;
 // keeps for itself: x2APIC mode where the processor has it, xAPIC mode always.
 // Needs virt_init().
 void vlapic_init(void);
+// What the processor's local APIC has, read on it.
+void vlapic_cpu_init(struct cpu *cpu);
+// What depends on every processor's, once they all started.
+void vlapic_cpus_started(void);
 
 // A vCPU's local APIC: the boot processor's as a legacy BIOS hands it over,
 // set up as the processor's local APIC is when this is called, the others' as

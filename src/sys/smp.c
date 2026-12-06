@@ -136,6 +136,7 @@ static void ap_main(struct cpu *cpu) {
     cpuid_cpu_init(cpu);
     nvmx_cpu_init(cpu);
     nsvm_cpu_init(cpu);
+    vlapic_cpu_init(cpu);
     pmu_cpu_init(cpu);
     vga_cpu_init();
     struct vcpu *v = vcpu_create(cpu);

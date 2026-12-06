@@ -136,6 +136,8 @@ struct vlapic {
     // Whether an error raises the error interrupt, as one does once after each
     // write of the ESR.
     _Atomic(bool) error_armed;
+    // What its processor's local APIC has.
+    const struct vlapic_caps *caps;
     // Edge-triggered requests where VMX processes posted interrupts: a level-
     // triggered one must be in the registers before its vector's EOI exit is.
     struct posted *posted;
@@ -207,32 +209,41 @@ static void regs_and(struct vlapic *vl, uint32_t offset, uint32_t bits) {
     }
 }
 
-static uint32_t host_version;
-static bool tsc_deadline_mode;
+// What a processor's local APIC has, which the local APIC of the vCPU that
+// runs on it has too: each processor reads its own, as a hybrid processor's
+// cores may differ. Its version register, whether it has TSC-deadline mode,
+// and AMD's extended APIC space, where it has one: its feature register as the
+// guest reads it, and its extended LVT entries.
+struct vlapic_caps {
+    uint32_t version;
+    bool tsc_deadline;
+    bool ext_space;
+    uint32_t ext_feature;
+    size_t eilvt_count;
+};
+
 // APIC-timer virtualisation (SDM 325462-093 Vol. 3C, 28.5.10), for the guest's
 // timer in TSC-deadline mode: its IA32_TSC_DEADLINE reaches the VMCS's
 // guest-deadline shadow and the processor's guest timer, whose events pend the
 // timer's vector as a virtual interrupt, so that neither its writes of the
 // deadline nor the deadline's coming exit.
 static bool vtimer_supported;
-// AMD's extended APIC space, where the processor has one: its feature register
-// as the guest reads it, and its extended LVT entries.
-static bool ext_space;
-static uint32_t ext_feature;
-static size_t eilvt_count;
 
 // The Max LVT Entry of the version register each LVT entry needs (SDM
 // 325462-093 Vol. 3A, 13.4.8): those beyond it are not there.
 static const uint8_t lvt_max_needed[LAPIC_LVT_COUNT] = { 6, 0, 5, 4, 0, 0, 0 };
 
-static bool lvt_present(size_t i) {
-    return ((host_version >> 16) & 0xff) >= lvt_max_needed[i];
+static bool lvt_present(const struct vlapic_caps *c, size_t i) {
+    return ((c->version >> 16) & 0xff) >= lvt_max_needed[i];
 }
 
-static bool lvt_reg_present(uint32_t reg) {
+// The LVT entries that every processor has.
+static uint32_t lvt_everywhere = ((uint32_t)1 << LAPIC_LVT_COUNT) - 1;
+
+static bool lvt_reg_everywhere(uint32_t reg) {
     for (size_t i = 0; i < LAPIC_LVT_COUNT; i++) {
         if (reg == lvt_regs[i]) {
-            return lvt_present(i);
+            return (lvt_everywhere >> i & 1) != 0;
         }
     }
     return true;
@@ -356,33 +367,50 @@ bool vlapic_access_page(uintptr_t hpa) {
     return apic_access_page != 0 && hpa == apic_access_page;
 }
 
+void vlapic_cpu_init(struct cpu *cpu) {
+    struct vlapic_caps *c = kmalloc(sizeof(struct vlapic_caps));
+    *c = (struct vlapic_caps){
+        .version = lapic_read(APIC_VERSION),
+        .tsc_deadline = (cpuid(1, 0).ecx & CPUID_1_ECX_TSC_DEADLINE) != 0
+    };
+    if (!virt_vmx && (c->version & APIC_VERSION_EXT_SPACE) != 0) {
+        uint32_t feature = lapic_read(APIC_EXT_FEATURE);
+        c->ext_space = true;
+        c->eilvt_count = (feature >> 16) & 0xff;
+        if (c->eilvt_count > APIC_EILVT_MAX) {
+            c->eilvt_count = APIC_EILVT_MAX;
+        }
+        c->ext_feature = (feature & EXT_CONTROL_BITS) | (uint32_t)c->eilvt_count << 16;
+    }
+    for (size_t i = 0; i < LAPIC_LVT_COUNT; i++) {
+        if (!lvt_present(c, i)) {
+            lvt_everywhere &= ~((uint32_t)1 << i);
+        }
+    }
+    cpu->vlapic = c;
+}
+
 void vlapic_init(void) {
-    tsc_deadline_mode = (cpuid(1, 0).ecx & CPUID_1_ECX_TSC_DEADLINE) != 0;
-    host_version = lapic_read(APIC_VERSION);
+    vlapic_cpu_init(this_cpu());
+    const struct vlapic_caps *bsp = this_cpu()->vlapic;
     legacy_svr = lapic_read(APIC_SVR);
     legacy_lint0 = lapic_read(APIC_LVT_LINT0);
     legacy_lint1 = lapic_read(APIC_LVT_LINT1);
-    if (lvt_present(LVT_THERMAL)) {
+    if (lvt_present(bsp, LVT_THERMAL)) {
         legacy_thermal = lapic_read(APIC_LVT_THERMAL);
     }
-    if (!virt_vmx && (host_version & APIC_VERSION_EXT_SPACE) != 0) {
-        uint32_t feature = lapic_read(APIC_EXT_FEATURE);
-        ext_space = true;
-        eilvt_count = (feature >> 16) & 0xff;
-        if (eilvt_count > APIC_EILVT_MAX) {
-            eilvt_count = APIC_EILVT_MAX;
-        }
-        ext_feature = (feature & EXT_CONTROL_BITS) | (uint32_t)eilvt_count << 16;
-        legacy_ext_control = lapic_read(APIC_EXT_CONTROL) & ext_feature & EXT_CONTROL_BITS;
+    if (bsp->ext_space) {
+        legacy_ext_control = lapic_read(APIC_EXT_CONTROL) & bsp->ext_feature & EXT_CONTROL_BITS;
         // 8-bit APIC IDs where an APIC ID reaches Fh, a broadcast in four bits
         // (BKDG 42301 rev. 3.14, 2.4.8.1.3), whatever the firmware left.
         if (smp_long_apic_ids()) {
-            legacy_ext_control |= ext_feature & EXT_APIC_ID;
+            legacy_ext_control |= bsp->ext_feature & EXT_APIC_ID;
         }
+        bool ier = (bsp->ext_feature & EXT_IER) != 0;
         for (size_t i = 0; i < 8; i++) {
-            legacy_ier[i] = (feature & EXT_IER) != 0 ? lapic_read(ier_reg(i)) : 0xffffffff;
+            legacy_ier[i] = ier ? lapic_read(ier_reg(i)) : 0xffffffff;
         }
-        for (size_t i = 0; i < eilvt_count; i++) {
+        for (size_t i = 0; i < bsp->eilvt_count; i++) {
             legacy_eilvt[i] = lapic_read(eilvt_reg(i)) & EILVT_WRITABLE;
         }
     }
@@ -394,7 +422,7 @@ void vlapic_init(void) {
         posted_interrupts = apicv && vmx_pin_allowed(PIN_POSTED_INTR);
         x2apic_virtualisation = apicv && vmx_secondary_allowed(PROC2_VIRT_X2APIC);
         ipi_virtualization = posted_interrupts && vmx_tertiary_allowed(PROC3_IPI_VIRT);
-        vtimer_supported = apicv && tsc_deadline_mode
+        vtimer_supported = apicv && bsp->tsc_deadline
                         && vmx_tertiary_allowed(PROC3_APIC_TIMER_VIRT);
     }
     if (ipi_virtualization) {
@@ -426,10 +454,13 @@ void vlapic_init(void) {
     for (size_t msr = MSR_X2APIC_FIRST; msr <= MSR_X2APIC_LAST; msr++) {
         virt_intercept_msr(msr, true, true);
     }
+}
+
+void vlapic_cpus_started(void) {
     if (x2apic_virtualisation || svm_caps()->x2avic) {
         for (size_t i = 0; i < ARRAY_COUNT(x2apic_passed_reads); i++) {
             uint32_t reg = x2apic_passed_reads[i];
-            if (lvt_reg_present(reg)) {
+            if (lvt_reg_everywhere(reg)) {
                 virt_x2apic_msr_passed(MSR_X2APIC_FIRST + (reg >> 4), true, false);
             }
         }
@@ -527,7 +558,7 @@ static int highest(const struct vlapic *vl, uint32_t base) {
 // Whether AMD's interrupt enable registers hold requests back (PPR 57238 rev.
 // 0.49, 2.1.13.2.1.8).
 static bool ier_on(const struct vlapic *vl) {
-    return ext_space && (regs_get(vl, APIC_EXT_CONTROL) & EXT_IER) != 0;
+    return vl->caps->ext_space && (regs_get(vl, APIC_EXT_CONTROL) & EXT_IER) != 0;
 }
 
 // Whether they hold any vector back, of those that can be requested.
@@ -566,7 +597,7 @@ static int highest_request(const struct vlapic *vl) {
 // IDs, broadcast being xxxx1111b, where the guest left AMD's 8-bit ones off
 // (APM 24593 rev. 3.46, 16.3.6).
 static bool short_ids(const struct vlapic *vl) {
-    return (ext_feature & EXT_APIC_ID) != 0 && !x2apic(vl)
+    return (vl->caps->ext_feature & EXT_APIC_ID) != 0 && !x2apic(vl)
         && (regs_get(vl, APIC_EXT_CONTROL) & EXT_APIC_ID) == 0;
 }
 
@@ -724,14 +755,14 @@ static void host_lvt(const struct vlapic *vl, uint32_t reg, uint8_t vector) {
 
 // The processor's thermal interrupt.
 static void thermal_lvt(const struct vlapic *vl) {
-    if (lvt_present(LVT_THERMAL)) {
+    if (lvt_present(vl->caps, LVT_THERMAL)) {
         host_lvt(vl, APIC_LVT_THERMAL, VLAPIC_THERMAL_VECTOR);
     }
 }
 
 // The processor's performance monitoring interrupt.
 static void perf_lvt(const struct vlapic *vl) {
-    if (lvt_present(LVT_PERF)) {
+    if (lvt_present(vl->caps, LVT_PERF)) {
         host_lvt(vl, APIC_LVT_PERF, VLAPIC_PERF_VECTOR);
     }
 }
@@ -744,7 +775,7 @@ static void eilvt_lvt(const struct vlapic *vl, size_t i) {
 }
 
 static void eilvt_lvts(const struct vlapic *vl) {
-    for (size_t i = 0; i < eilvt_count; i++) {
+    for (size_t i = 0; i < vl->caps->eilvt_count; i++) {
         eilvt_lvt(vl, i);
     }
 }
@@ -986,7 +1017,7 @@ static void reset_registers(struct vcpu *v) {
         regs_set(vl, APIC_IRR + i * 0x10, 0);
     }
     id_reg(vl);
-    regs_set(vl, APIC_VERSION, host_version);
+    regs_set(vl, APIC_VERSION, vl->caps->version);
     tpr_set(vl, 0);
     regs_set(vl, APIC_LDR, x2apic(vl) ? x2apic_ldr(vl->id) : 0);
     regs_set(vl, APIC_DFR, 0xffffffff);
@@ -997,13 +1028,13 @@ static void reset_registers(struct vcpu *v) {
     regs_set(vl, APIC_ICR_LOW, 0);
     regs_set(vl, APIC_ICR_HIGH, 0);
     for (size_t i = 0; i < LAPIC_LVT_COUNT; i++) {
-        regs_set(vl, lvt_regs[i], lvt_present(i) ? APIC_LVT_MASKED : 0);
+        regs_set(vl, lvt_regs[i], lvt_present(vl->caps, i) ? APIC_LVT_MASKED : 0);
     }
     regs_set(vl, APIC_TIMER_INITIAL, 0);
     regs_set(vl, APIC_TIMER_DIVIDE, 0);
     vl->mode_written = timer_mode(vl);
     vl->divisor_written = timer_divisor(vl);
-    if (ext_space) {
+    if (vl->caps->ext_space) {
         // 8-bit APIC IDs stay on: a legacy BIOS turns them on, Linux 7.3
         // never, and starting the APs in xAPIC mode needs them where an APIC
         // ID reaches Fh.
@@ -1015,7 +1046,7 @@ static void reset_registers(struct vcpu *v) {
         // Masked, as PPR 57238 rev. 0.49 has them, where APM 24593 rev. 3.46's
         // Table 16-2 has 0, which Linux 7.3 takes for an entry in use (apic.c,
         // eilvt_entry_is_changeable()).
-        for (size_t i = 0; i < eilvt_count; i++) {
+        for (size_t i = 0; i < vl->caps->eilvt_count; i++) {
             regs_set(vl, eilvt_reg(i), APIC_LVT_MASKED);
         }
     }
@@ -1034,7 +1065,7 @@ void vlapic_reset(struct vcpu *v) {
 
 void vlapic_create(struct vcpu *v) {
     struct vlapic *vl = kmalloc(sizeof(struct vlapic));
-    *vl = (struct vlapic){ .id = v->cpu->apic_id };
+    *vl = (struct vlapic){ .id = v->cpu->apic_id, .caps = v->cpu->vlapic };
     vl->regs = page_alloc(1);
     if (virt_vmx && posted_interrupts) {
         vl->posted = page_alloc(1);
@@ -1103,10 +1134,10 @@ void vlapic_power_on(struct vcpu *v) {
     }
     reset_registers(v);
     access_virtualisation(vl);
-    if (ext_space) {
+    if (vl->caps->ext_space) {
         // 8-bit APIC IDs alike on every processor, as a legacy BIOS leaves
         // them.
-        regs_set(vl, APIC_EXT_CONTROL, legacy_ext_control & EXT_APIC_ID);
+        regs_set(vl, APIC_EXT_CONTROL, legacy_ext_control & vl->caps->ext_feature & EXT_APIC_ID);
     }
     if (v->cpu->bsp) {
         // Its LINT entries as lapic_legacy_init() set the processor's, and its
@@ -1114,16 +1145,16 @@ void vlapic_power_on(struct vcpu *v) {
         regs_set(vl, APIC_SVR, legacy_svr & SVR_WRITABLE);
         regs_set(vl, APIC_LVT_LINT0, legacy_lint0 & lvt_writable[LVT_LINT0]);
         regs_set(vl, APIC_LVT_LINT1, legacy_lint1 & lvt_writable[LVT_LINT1]);
-        if (lvt_present(LVT_THERMAL)) {
+        if (lvt_present(vl->caps, LVT_THERMAL)) {
             regs_set(vl, APIC_LVT_THERMAL, legacy_thermal & lvt_writable[LVT_THERMAL]);
             thermal_lvt(vl);
         }
-        if (ext_space) {
+        if (vl->caps->ext_space) {
             regs_set(vl, APIC_EXT_CONTROL, legacy_ext_control);
             for (size_t i = 0; i < 8; i++) {
                 regs_set(vl, ier_reg(i), legacy_ier[i]);
             }
-            for (size_t i = 0; i < eilvt_count; i++) {
+            for (size_t i = 0; i < vl->caps->eilvt_count; i++) {
                 regs_set(vl, eilvt_reg(i), legacy_eilvt[i]);
             }
             eilvt_lvts(vl);
@@ -1440,7 +1471,7 @@ void vlapic_perf_fired(struct vcpu *v) {
 }
 
 void vlapic_eilvt_fired(struct vcpu *v, size_t entry) {
-    if (entry < eilvt_count) {
+    if (entry < v->vlapic->caps->eilvt_count) {
         local_interrupt(v, regs_get(v->vlapic, eilvt_reg(entry)));
     }
 }
@@ -1945,26 +1976,26 @@ void vlapic_notify(struct vcpu *from, uint32_t destination, uint8_t vector) {
 }
 
 // Whether AMD's extended space has a register, as the processor's does.
-static bool ext_present(uint32_t reg) {
-    if (!ext_space) {
+static bool ext_present(const struct vlapic_caps *c, uint32_t reg) {
+    if (!c->ext_space) {
         return false;
     }
     if (reg == APIC_EXT_FEATURE || reg == APIC_EXT_CONTROL) {
         return true;
     }
     if (reg == APIC_SEOI) {
-        return (ext_feature & EXT_SEOI) != 0;
+        return (c->ext_feature & EXT_SEOI) != 0;
     }
     if (reg >= APIC_IER && reg < ier_reg(8)) {
-        return (ext_feature & EXT_IER) != 0;
+        return (c->ext_feature & EXT_IER) != 0;
     }
-    return reg >= APIC_EILVT && reg < eilvt_reg(eilvt_count);
+    return reg >= APIC_EILVT && reg < eilvt_reg(c->eilvt_count);
 }
 
 static void ext_write(struct vcpu *v, uint32_t reg, uint32_t value) {
     struct vlapic *vl = v->vlapic;
     if (reg == APIC_EXT_CONTROL) {
-        regs_set(vl, APIC_EXT_CONTROL, value & ext_feature & EXT_CONTROL_BITS);
+        regs_set(vl, APIC_EXT_CONTROL, value & vl->caps->ext_feature & EXT_CONTROL_BITS);
         avic_recheck_soon();
         post_recheck_soon(vl);
     } else if (reg == APIC_SEOI) {
@@ -1994,7 +2025,7 @@ static bool reg_read(struct vcpu *v, uint32_t reg, uint32_t *value) {
     struct vlapic *vl = v->vlapic;
     bool x2 = x2apic(vl);
     for (size_t i = 0; i < LAPIC_LVT_COUNT; i++) {
-        if (reg == lvt_regs[i] && lvt_present(i)) {
+        if (reg == lvt_regs[i] && lvt_present(vl->caps, i)) {
             *value = regs_get(vl, reg);
             return true;
         }
@@ -2035,8 +2066,8 @@ static bool reg_read(struct vcpu *v, uint32_t reg, uint32_t *value) {
             break;
         }
     }
-    if (ext_present(reg)) {
-        *value = reg == APIC_EXT_FEATURE ? ext_feature : regs_get(vl, reg);
+    if (ext_present(vl->caps, reg)) {
+        *value = reg == APIC_EXT_FEATURE ? vl->caps->ext_feature : regs_get(vl, reg);
         return true;
     }
     if (x2) {
@@ -2065,13 +2096,13 @@ static bool reg_write(struct vcpu *v, uint32_t reg, uint32_t value) {
     struct vlapic *vl = v->vlapic;
     bool x2 = x2apic(vl);
     for (size_t i = 0; i < LAPIC_LVT_COUNT; i++) {
-        if (reg == lvt_regs[i] && lvt_present(i)) {
+        if (reg == lvt_regs[i] && lvt_present(vl->caps, i)) {
             value &= lvt_writable[i];
             // A software disabled local APIC keeps them masked.
             if (!sw_enabled(vl)) {
                 value |= APIC_LVT_MASKED;
             }
-            if (i == LVT_TIMER && !tsc_deadline_mode) {
+            if (i == LVT_TIMER && !vl->caps->tsc_deadline) {
                 value &= ~APIC_LVT_TIMER_TSC_DEADLINE;
             }
             regs_set(vl, reg, value);
@@ -2115,17 +2146,17 @@ static bool reg_write(struct vcpu *v, uint32_t reg, uint32_t value) {
             if (!virt_vmx) {
                 writable |= SVR_FOCUS_DISABLED;
             }
-            if ((host_version & VERSION_EOI_SUPPRESSION) != 0) {
+            if ((vl->caps->version & VERSION_EOI_SUPPRESSION) != 0) {
                 writable |= SVR_SUPPRESS_EOI_BROADCAST;
             }
             regs_set(vl, APIC_SVR, value & writable);
             if (!sw_enabled(vl)) {
                 for (size_t i = 0; i < LAPIC_LVT_COUNT; i++) {
-                    if (lvt_present(i)) {
+                    if (lvt_present(vl->caps, i)) {
                         regs_set(vl, lvt_regs[i], regs_get(vl, lvt_regs[i]) | APIC_LVT_MASKED);
                     }
                 }
-                for (size_t i = 0; i < eilvt_count; i++) {
+                for (size_t i = 0; i < vl->caps->eilvt_count; i++) {
                     regs_set(vl, eilvt_reg(i), regs_get(vl, eilvt_reg(i)) | APIC_LVT_MASKED);
                 }
                 thermal_lvt(vl);
@@ -2169,7 +2200,7 @@ static bool reg_write(struct vcpu *v, uint32_t reg, uint32_t value) {
             break;
         }
     }
-    if (ext_present(reg)) {
+    if (ext_present(vl->caps, reg)) {
         ext_write(v, reg, value);
         return true;
     }
@@ -2282,7 +2313,8 @@ void vlapic_avic_access_exit(struct vcpu *v, uint64_t info1) {
     if (write && avic_trapped(offset)) {
         // Remote Read is read-only, and AMD's extended LVT entries past the
         // processor's last read as none.
-        if (offset == APIC_RRD || (offset >= APIC_EILVT && !ext_present(offset))) {
+        if (offset == APIC_RRD
+         || (offset >= APIC_EILVT && !ext_present(v->vlapic->caps, offset))) {
             regs_set(v->vlapic, offset, 0);
         } else {
             vlapic_apic_write(v, offset);
@@ -2335,12 +2367,12 @@ static bool xapic_at(const struct vlapic *vl, uintptr_t page) {
 // The slots of the page that hold no register, whose accesses are errors (SDM
 // 325462-093 Vol. 3A, Table 13-1 and 13.5.3; APM 24593 rev. 3.46, Table 16-2
 // and 16.4.6).
-static bool reserved_slot(uint64_t offset) {
+static bool reserved_slot(const struct vlapic_caps *c, uint64_t offset) {
     if (offset >= APIC_EXT_FEATURE) {
-        return !ext_present((uint32_t)offset);
+        return !ext_present(c, (uint32_t)offset);
     }
     if (offset == APIC_LVT_CMCI) {
-        return !lvt_present(LVT_CMCI);
+        return !lvt_present(c, LVT_CMCI);
     }
     return offset <= 0x10 || (offset >= 0x40 && offset <= 0x70)
         || (offset >= 0x290 && offset <= 0x2e0) || (offset >= 0x3a0 && offset <= 0x3d0)
@@ -2352,7 +2384,7 @@ static uint32_t dword_read(struct vcpu *v, uintptr_t page, uint64_t offset) {
     if (!xapic_at(v->vlapic, page)) {
         return 0xffffffff;
     }
-    if ((offset & 0xc) == 0 && reserved_slot(offset)) {
+    if ((offset & 0xc) == 0 && reserved_slot(v->vlapic->caps, offset)) {
         apic_error(v, ESR_ILLEGAL_REGISTER);
     }
     uint32_t value = 0;
@@ -2366,7 +2398,7 @@ static void dword_write(struct vcpu *v, uintptr_t page, uint64_t offset, uint32_
     if (!xapic_at(v->vlapic, page) || (offset & 0xc) != 0) {
         return;
     }
-    if (reserved_slot(offset)) {
+    if (reserved_slot(v->vlapic->caps, offset)) {
         apic_error(v, ESR_ILLEGAL_REGISTER);
     }
     reg_write(v, (uint32_t)offset, value);

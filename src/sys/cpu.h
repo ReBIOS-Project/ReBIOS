@@ -89,6 +89,7 @@ struct thread;
 struct vcpu;
 struct vga_draw_ops;
 struct vga_scratch;
+struct vlapic_caps;
 struct vmx_caps;
 
 struct cpu {
@@ -161,14 +162,15 @@ struct cpu {
     struct vga_scratch *vga_scratch;
     // Its own performance counters (virt/pmu.c), what its VMX or SVM has
     // (virt/vmx.c, virt/svm.c), its leaves and bits for the guest
-    // (virt/cpuid.c), and what the guest's VMX or SVM has on it (virt/nvmx.c,
-    // virt/nsvm.c).
+    // (virt/cpuid.c), what the guest's VMX or SVM has on it (virt/nvmx.c,
+    // virt/nsvm.c), and what its local APIC has (virt/vlapic.c).
     struct pmu_counters *pmu;
     struct vmx_caps *vmx;
     struct svm_caps *svm;
     struct cpuid_caps *cpuid;
     struct nvmx_caps *nvmx;
     struct nsvm_caps *nsvm;
+    struct vlapic_caps *vlapic;
     // Whether its vCPU waits rather than runs the guest: halted, or not
     // started.
     _Atomic(bool) idle;
