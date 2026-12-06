@@ -280,36 +280,52 @@ bool nvmx_enabled;
 // How many vCPUs are in VMX operation.
 static _Atomic(size_t) vmxon_count;
 
-// The guest's VMX capability MSRs: the processor's allowed settings where
-// ReBIOS emulates them. Their allowed 0-settings are the processor's, so that
-// the guest's controls are the processor's to take.
-static uint64_t cap_basic;
-// The secondary VM-exit controls the guest may set.
-static uint64_t cap_exit2;
-static uint64_t cap_pin, cap_proc, cap_exit, cap_entry;
-static uint64_t cap_true_pin, cap_true_proc, cap_true_exit, cap_true_entry;
-static uint64_t cap_proc2, cap_proc3, cap_misc;
-static uint64_t cap_cr0_fixed0, cap_cr0_fixed1, cap_cr4_fixed0, cap_cr4_fixed1;
-static uint64_t cap_vmcs_enum;
-static uint64_t cap_ept_vpid;
-static uint64_t cap_vmfunc;
-// The CR3-target values the processor has, of the four the guest may get.
-static unsigned int cr3_targets;
-// The VMX-preemption timer counts TSC >> timer_rate.
-static unsigned int timer_rate;
-// Whether the guest has APX, and its VMCSs the processor's extended
-// instruction information with it (Intel APX 355828-009, 3.1.4.4.1).
-static bool apx_info;
-// Whether VMCS shadowing serves the guest, and its bitmaps.
-static bool shadowing;
-static uint8_t *vmread_bitmap;
-static uint8_t *vmwrite_bitmap;
-// MAXPHYADDR (SDM 325462-093 Vol. 3C, 31.3.1).
-static unsigned int phys_width;
+// The guest's VMX capability MSRs on a processor: the processor's allowed
+// settings where ReBIOS emulates them. Their allowed 0-settings are the
+// processor's, so that the guest's controls are the processor's to take. Each
+// processor has its own, as a hybrid processor's cores may differ.
+struct nvmx_caps {
+    uint64_t cap_basic;
+    // The secondary VM-exit controls the guest may set.
+    uint64_t cap_exit2;
+    uint64_t cap_pin, cap_proc, cap_exit, cap_entry;
+    uint64_t cap_true_pin, cap_true_proc, cap_true_exit, cap_true_entry;
+    uint64_t cap_proc2, cap_proc3, cap_misc;
+    uint64_t cap_cr0_fixed0, cap_cr0_fixed1, cap_cr4_fixed0, cap_cr4_fixed1;
+    uint64_t cap_vmcs_enum;
+    uint64_t cap_ept_vpid;
+    uint64_t cap_vmfunc;
+    // The CR3-target values the processor has, of the four the guest may get.
+    unsigned int cr3_targets;
+    // The VMX-preemption timer counts TSC >> timer_rate.
+    unsigned int timer_rate;
+    // Whether the guest has APX, and its VMCSs the processor's extended
+    // instruction information with it (Intel APX 355828-009, 3.1.4.4.1).
+    bool apx_info;
+    // Whether VMCS shadowing serves the guest, and its bitmaps.
+    bool shadowing;
+    uint8_t *vmread_bitmap;
+    uint8_t *vmwrite_bitmap;
+    // What the shadow VMCS holds, and of it what the guest writes there.
+    uint16_t shadow_loaded[48];
+    size_t shadow_loaded_count;
+    uint16_t shadow_stored[48];
+    size_t shadow_stored_count;
+    // MAXPHYADDR (SDM 325462-093 Vol. 3C, 31.3.1).
+    unsigned int phys_width;
+    // The largest pages EPT02 maps: 2 MiB, or 1 GiB.
+    size_t ept02_level_max;
+};
+
+// The processor's own, none at all where the hypervisor uses SVM.
+static const struct nvmx_caps *nc(void) {
+    static const struct nvmx_caps none;
+    const struct nvmx_caps *c = this_cpu()->nvmx;
+    return c != NULL ? c : &none;
+}
+
 // An APIC-access address nothing maps, for where the guest's maps to nothing.
 static uintptr_t access_nowhere;
-// The largest pages EPT02 maps: 2 MiB, or 1 GiB.
-static size_t ept02_level_max;
 // The EPT02 tables each vCPU may have, of the heap's part for them.
 static unsigned int ept02_budget;
 
@@ -401,7 +417,7 @@ static unsigned int ept02_budget;
 
 static int field_slot(uint32_t field);
 
-static void shadowing_init(uint64_t misc);
+static void shadowing_init(struct nvmx_caps *c, uint64_t misc);
 static void shadow_load(struct vcpu *v, struct nvmx *n, bool all);
 static void shadow_store(struct vcpu *v, struct nvmx *n);
 static void shadow_unload(void);
@@ -424,130 +440,150 @@ void nvmx_init(void) {
         uint32_t field = fields[i];
         field_slots[FIELD_WIDTH(field)][FIELD_TYPE(field)][FIELD_INDEX(field)] = (uint8_t)(i + 1);
     }
-    apx_info = (cpuid_xcr0_allowed() & XCR0_APX) != 0;
+    ept02_budget = core_handoff->nested_heap_size / PAGE_SIZE / smp_cpu_count();
+    nvmx_cpu_init(this_cpu());
+
+    for (size_t msr = MSR_IA32_VMX_BASIC; msr <= MSR_IA32_VMX_EXIT_CTLS2; msr++) {
+        virt_intercept_msr(msr, true, true);
+    }
+    printf("Nested VMX for the guest\n");
+}
+
+void nvmx_cpu_init(struct cpu *cpu) {
+    if (!nvmx_enabled) {
+        return;
+    }
+    struct nvmx_caps *c = kmalloc(sizeof(struct nvmx_caps));
+    *c = (struct nvmx_caps){ 0 };
+    // field_slot() below reads the processor's own.
+    cpu->nvmx = c;
+    c->apx_info = (cpuid_xcr0_allowed() & XCR0_APX) != 0;
 
     uint64_t basic = vmx_capability(MSR_IA32_VMX_BASIC);
-    cap_basic = VMCS12_REVISION | (uint64_t)VMCS12_SIZE << BASIC_SIZE_SHIFT | BASIC_MEMTYPE_WB
-              | BASIC_INS_OUTS | BASIC_TRUE_CONTROLS | (basic & BASIC_NO_ERROR_CODE);
+    c->cap_basic = VMCS12_REVISION | (uint64_t)VMCS12_SIZE << BASIC_SIZE_SHIFT | BASIC_MEMTYPE_WB
+                 | BASIC_INS_OUTS | BASIC_TRUE_CONTROLS | (basic & BASIC_NO_ERROR_CODE);
     if (vmx_fred_switched()) {
-        cap_basic |= basic & BASIC_NESTED_EXCEPTION;
+        c->cap_basic |= basic & BASIC_NESTED_EXCEPTION;
     }
 
-    cap_true_pin = capability(vmx_capability(MSR_IA32_VMX_TRUE_PINBASED_CTLS), PIN_EMULATED, 0);
-    cap_true_proc = capability(vmx_capability(MSR_IA32_VMX_TRUE_PROCBASED_CTLS), PROC_EMULATED, 0);
+    c->cap_true_pin = capability(vmx_capability(MSR_IA32_VMX_TRUE_PINBASED_CTLS), PIN_EMULATED, 0);
+    c->cap_true_proc = capability(
+        vmx_capability(MSR_IA32_VMX_TRUE_PROCBASED_CTLS), PROC_EMULATED, 0
+    );
     // The tertiary controls' capability MSR has allowed 1-settings alone (SDM
     // 325462-093 Vol. 3D, A.3.4).
-    cap_proc3 = vmx_capability(MSR_IA32_VMX_PROCBASED_CTLS3) & PROC3_EMULATED;
-    if (cap_proc3 == 0) {
-        cap_true_proc &= ~((uint64_t)PROC_TERTIARY_CONTROLS << 32);
+    c->cap_proc3 = vmx_capability(MSR_IA32_VMX_PROCBASED_CTLS3) & PROC3_EMULATED;
+    if (c->cap_proc3 == 0) {
+        c->cap_true_proc &= ~((uint64_t)PROC_TERTIARY_CONTROLS << 32);
     }
-    cap_true_exit = capability(vmx_capability(MSR_IA32_VMX_TRUE_EXIT_CTLS), EXIT_EMULATED, 0);
-    cap_true_entry = capability(vmx_capability(MSR_IA32_VMX_TRUE_ENTRY_CTLS), ENTRY_EMULATED, 0);
+    c->cap_true_exit = capability(vmx_capability(MSR_IA32_VMX_TRUE_EXIT_CTLS), EXIT_EMULATED, 0);
+    c->cap_true_entry = capability(
+        vmx_capability(MSR_IA32_VMX_TRUE_ENTRY_CTLS), ENTRY_EMULATED, 0
+    );
     // The CET state the guest's VMCSs load is the guest's own in VMCS01
     // (vmx.c).
     if (!vmx_cet_switched()) {
-        cap_true_exit &= ~((uint64_t)EXIT_LOAD_CET_STATE << 32);
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_CET_STATE << 32);
+        c->cap_true_exit &= ~((uint64_t)EXIT_LOAD_CET_STATE << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_CET_STATE << 32);
     }
     // IA32_PKRS is the guest's own in the processor, which VMCS02 loads for
     // the guest's guests.
     if (!vmx_pkrs_switched()) {
-        cap_true_exit &= ~((uint64_t)EXIT_LOAD_PKRS << 32);
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_PKRS << 32);
+        c->cap_true_exit &= ~((uint64_t)EXIT_LOAD_PKRS << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_PKRS << 32);
     }
     // Likewise IA32_LBR_CTL.
     if (!vmx_lbr_switched()) {
-        cap_true_exit &= ~((uint64_t)EXIT_CLEAR_LBR_CTL << 32);
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_LBR_CTL << 32);
+        c->cap_true_exit &= ~((uint64_t)EXIT_CLEAR_LBR_CTL << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_LBR_CTL << 32);
     }
     // Likewise UINV.
     if (!vmx_uinv_switched()) {
-        cap_true_exit &= ~((uint64_t)EXIT_CLEAR_UINV << 32);
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_UINV << 32);
+        c->cap_true_exit &= ~((uint64_t)EXIT_CLEAR_UINV << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_UINV << 32);
     }
     // FRED's state is the guest's own in the processor, which VMCS02 loads and
     // saves for the guest's guests.
     if (vmx_fred_switched()) {
-        cap_exit2 = vmx_exit2_capability() & (EXIT2_SAVE_FRED | EXIT2_LOAD_FRED);
+        c->cap_exit2 = vmx_exit2_capability() & (EXIT2_SAVE_FRED | EXIT2_LOAD_FRED);
     } else {
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_FRED << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_FRED << 32);
     }
     // Likewise IA32_SPEC_CTRL.
     if (vmx_spec_ctrl_switched()) {
-        cap_exit2 |= EXIT2_LOAD_SPEC_CTRL;
+        c->cap_exit2 |= EXIT2_LOAD_SPEC_CTRL;
     } else {
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_SPEC_CTRL << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_SPEC_CTRL << 32);
     }
     // VMCS02 marks the exits that leave its guest's shadow stacks prematurely
     // busy, where the guest has CET.
     if ((cpuid_cr4_allowed() & CR4_CET) != 0) {
-        cap_exit2 |= vmx_exit2_capability() & EXIT2_PREMATURELY_BUSY_SS;
+        c->cap_exit2 |= vmx_exit2_capability() & EXIT2_PREMATURELY_BUSY_SS;
     }
-    if (cap_exit2 == 0) {
-        cap_true_exit &= ~((uint64_t)EXIT_ACTIVATE_SECONDARY << 32);
+    if (c->cap_exit2 == 0) {
+        c->cap_true_exit &= ~((uint64_t)EXIT_ACTIVATE_SECONDARY << 32);
     }
     // Likewise IA32_PERF_GLOBAL_CTRL.
     if (!vmx_perf_global_switched()) {
         uint32_t exit = EXIT_LOAD_PERF_GLOBAL_CTRL | EXIT_SAVE_PERF_GLOBAL_CTRL;
-        cap_true_exit &= ~((uint64_t)exit << 32);
-        cap_true_entry &= ~((uint64_t)ENTRY_LOAD_PERF_GLOBAL_CTRL << 32);
+        c->cap_true_exit &= ~((uint64_t)exit << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_PERF_GLOBAL_CTRL << 32);
     }
-    cap_pin = capability(cap_true_pin, PIN_EMULATED, PIN_DEFAULT1);
-    cap_proc = capability(cap_true_proc, PROC_EMULATED, PROC_DEFAULT1);
-    cap_exit = capability(cap_true_exit, EXIT_EMULATED, EXIT_DEFAULT1);
-    cap_entry = capability(cap_true_entry, ENTRY_EMULATED, ENTRY_DEFAULT1);
-    cap_proc2 = capability(vmx_capability(MSR_IA32_VMX_PROCBASED_CTLS2), PROC2_EMULATED, 0);
+    c->cap_pin = capability(c->cap_true_pin, PIN_EMULATED, PIN_DEFAULT1);
+    c->cap_proc = capability(c->cap_true_proc, PROC_EMULATED, PROC_DEFAULT1);
+    c->cap_exit = capability(c->cap_true_exit, EXIT_EMULATED, EXIT_DEFAULT1);
+    c->cap_entry = capability(c->cap_true_entry, ENTRY_EMULATED, ENTRY_DEFAULT1);
+    c->cap_proc2 = capability(vmx_capability(MSR_IA32_VMX_PROCBASED_CTLS2), PROC2_EMULATED, 0);
     uint64_t ept_vpid = vmx_capability(MSR_IA32_VMX_EPT_VPID_CAP);
-    cap_ept_vpid = ept_vpid & CAP_EPT_OFFERED;
-    if ((cap_proc3 & PROC3_HLAT) != 0) {
-        cap_ept_vpid |= ept_vpid & EPT_CAP_HLAT_PREFIX;
+    c->cap_ept_vpid = ept_vpid & CAP_EPT_OFFERED;
+    if ((c->cap_proc3 & PROC3_HLAT) != 0) {
+        c->cap_ept_vpid |= ept_vpid & EPT_CAP_HLAT_PREFIX;
     }
     // VMCS02 needs a VPID of its own for the guest's.
     if (vmx_vpid_usable()) {
-        cap_ept_vpid |= ept_vpid & CAP_VPID_OFFERED;
+        c->cap_ept_vpid |= ept_vpid & CAP_VPID_OFFERED;
     } else {
-        cap_proc2 &= ~((uint64_t)PROC2_VPID << 32);
+        c->cap_proc2 &= ~((uint64_t)PROC2_VPID << 32);
     }
     // Only the processor's advanced information tells EPT02's fetches and
     // shadow-stack accesses at user-mode linear addresses from others.
     if ((ept_vpid & EPT_CAP_ADVANCED_INFO) == 0) {
-        cap_proc2 &= ~((uint64_t)PROC2_MBEC << 32);
-        cap_ept_vpid &= ~EPT_CAP_SHADOW_STACK;
+        c->cap_proc2 &= ~((uint64_t)PROC2_MBEC << 32);
+        c->cap_ept_vpid &= ~EPT_CAP_SHADOW_STACK;
     }
     // EPTP switching is the hypervisor's to carry out, on EPT02.
-    if ((cap_proc2 >> 32 & PROC2_EPT) != 0) {
-        cap_vmfunc = VMFUNC_EPTP_SWITCHING;
+    if ((c->cap_proc2 >> 32 & PROC2_EPT) != 0) {
+        c->cap_vmfunc = VMFUNC_EPTP_SWITCHING;
     }
-    phys_width = cpuid(0x80000008, 0).eax & 0xff;
-    if ((cap_proc2 >> 32 & PROC2_VIRT_APIC_ACCESSES) != 0) {
+    c->phys_width = cpuid(0x80000008, 0).eax & 0xff;
+    if ((c->cap_proc2 >> 32 & PROC2_VIRT_APIC_ACCESSES) != 0 && access_nowhere == 0) {
         access_nowhere = (uintptr_t)page_alloc(1);
     }
-    ept02_level_max = (ept_vpid & EPT_CAP_1G) != 0 ? 2 : 1;
-    ept02_budget = core_handoff->nested_heap_size / PAGE_SIZE / smp_cpu_count();
+    c->ept02_level_max = (ept_vpid & EPT_CAP_1G) != 0 ? 2 : 1;
 
     uint64_t misc = vmx_capability(MSR_IA32_VMX_MISC);
-    cr3_targets = (unsigned int)(misc >> MISC_CR3_TARGETS_SHIFT & MISC_CR3_TARGETS_MASK);
-    if (cr3_targets > 4) {
-        cr3_targets = 4;
+    c->cr3_targets = (unsigned int)(misc >> MISC_CR3_TARGETS_SHIFT & MISC_CR3_TARGETS_MASK);
+    if (c->cr3_targets > 4) {
+        c->cr3_targets = 4;
     }
-    timer_rate = (unsigned int)(misc & MISC_TIMER_RATE);
-    cap_misc = timer_rate | MISC_STORE_LMA
-             | MISC_ACTIVITY_HLT | MISC_ACTIVITY_SHUTDOWN
-             | MISC_ACTIVITY_WAIT_SIPI | (uint64_t)cr3_targets << MISC_CR3_TARGETS_SHIFT
-             | MISC_VMWRITE_ANY | (misc & MISC_ZERO_LENGTH_INJECTION);
+    c->timer_rate = (unsigned int)(misc & MISC_TIMER_RATE);
+    c->cap_misc = c->timer_rate | MISC_STORE_LMA
+                | MISC_ACTIVITY_HLT | MISC_ACTIVITY_SHUTDOWN
+                | MISC_ACTIVITY_WAIT_SIPI | (uint64_t)c->cr3_targets << MISC_CR3_TARGETS_SHIFT
+                | MISC_VMWRITE_ANY | (misc & MISC_ZERO_LENGTH_INJECTION);
     // Its own Intel PT keeps working in VMX operation, paused while its guests
     // run.
     if (vmx_pt_passthrough()) {
-        cap_misc |= MISC_PT;
+        c->cap_misc |= MISC_PT;
     }
 
-    cap_cr0_fixed0 = vmx_capability(MSR_IA32_VMX_CR0_FIXED0);
-    cap_cr0_fixed1 = vmx_capability(MSR_IA32_VMX_CR0_FIXED1);
-    cap_cr4_fixed0 = vmx_capability(MSR_IA32_VMX_CR4_FIXED0);
+    c->cap_cr0_fixed0 = vmx_capability(MSR_IA32_VMX_CR0_FIXED0);
+    c->cap_cr0_fixed1 = vmx_capability(MSR_IA32_VMX_CR0_FIXED1);
+    c->cap_cr4_fixed0 = vmx_capability(MSR_IA32_VMX_CR4_FIXED0);
     // Only the CR4 bits of features the guest gets may be 1 in VMX operation.
-    cap_cr4_fixed1 = vmx_capability(MSR_IA32_VMX_CR4_FIXED1) & (cpuid_cr4_allowed() | CR4_VMXE);
+    c->cap_cr4_fixed1 = vmx_capability(MSR_IA32_VMX_CR4_FIXED1) & (cpuid_cr4_allowed() | CR4_VMXE);
 
-    shadowing_init(misc);
+    shadowing_init(c, misc);
 
     uint32_t max_index = 0;
     for (size_t i = 0; i < FIELD_COUNT; i++) {
@@ -555,12 +591,7 @@ void nvmx_init(void) {
             max_index = FIELD_INDEX(fields[i]);
         }
     }
-    cap_vmcs_enum = max_index << 1;
-
-    for (size_t msr = MSR_IA32_VMX_BASIC; msr <= MSR_IA32_VMX_EXIT_CTLS2; msr++) {
-        virt_intercept_msr(msr, true, true);
-    }
-    printf("Nested VMX for the guest\n");
+    c->cap_vmcs_enum = max_index << 1;
 }
 
 static void ept02_drop_all(struct nvmx *n);
@@ -571,7 +602,7 @@ void nvmx_vcpu_init(struct vcpu *v) {
     }
     struct nvmx *n = kmalloc(sizeof(struct nvmx));
     *n = (struct nvmx){ .current = NO_VMCS, .cache12 = kmalloc(VMCS12_SIZE) };
-    if (shadowing) {
+    if (nc()->shadowing) {
         n->shadow = vmx_shadow_vmcs_create();
     }
     v->nvmx = n;
@@ -579,6 +610,7 @@ void nvmx_vcpu_init(struct vcpu *v) {
 }
 
 void nvmx_vcpu_power_on(struct vcpu *v) {
+    const struct nvmx_caps *caps = nc();
     struct nvmx *n = v->nvmx;
     if (n == NULL) {
         return;
@@ -593,9 +625,9 @@ void nvmx_vcpu_power_on(struct vcpu *v) {
     if (n->created) {
         vmx_vmcs_reset(v, &n->other);
     }
-    if (shadowing) {
-        vmx_write(VMCS_VMREAD_BITMAP, (uint64_t)(uintptr_t)vmread_bitmap);
-        vmx_write(VMCS_VMWRITE_BITMAP, (uint64_t)(uintptr_t)vmwrite_bitmap);
+    if (caps->shadowing) {
+        vmx_write(VMCS_VMREAD_BITMAP, (uint64_t)(uintptr_t)caps->vmread_bitmap);
+        vmx_write(VMCS_VMWRITE_BITMAP, (uint64_t)(uintptr_t)caps->vmwrite_bitmap);
     }
 }
 
@@ -610,9 +642,10 @@ void nvmx_vcpu_leave(struct vcpu *v) {
 // Fields that exist only where the guest is offered what they are for (SDM
 // 325462-093 Vol. 3D, Appendix B).
 static bool field_offered(uint32_t field) {
-    uint32_t pin = (uint32_t)(cap_true_pin >> 32);
-    uint32_t proc = (uint32_t)(cap_true_proc >> 32);
-    uint32_t proc2 = (uint32_t)(cap_proc2 >> 32);
+    const struct nvmx_caps *caps = nc();
+    uint32_t pin = (uint32_t)(caps->cap_true_pin >> 32);
+    uint32_t proc = (uint32_t)(caps->cap_true_proc >> 32);
+    uint32_t proc2 = (uint32_t)(caps->cap_proc2 >> 32);
     switch (field) {
         case VMCS_PREEMPTION_TIMER: {
             return (pin & PIN_PREEMPTION_TIMER) != 0;
@@ -632,30 +665,30 @@ static bool field_offered(uint32_t field) {
             return (proc & PROC_TERTIARY_CONTROLS) != 0;
         }
         case VMCS_MSR_DATA: {
-            return (cap_proc3 & PROC3_MSR_LIST) != 0;
+            return (caps->cap_proc3 & PROC3_MSR_LIST) != 0;
         }
         case VMCS_SPEC_CTRL_MASK:
         case VMCS_SPEC_CTRL_SHADOW: {
-            return (cap_proc3 & PROC3_SPEC_CTRL_VIRT) != 0;
+            return (caps->cap_proc3 & PROC3_SPEC_CTRL_VIRT) != 0;
         }
         case VMCS_VIRTUAL_TIMER_VECTOR:
         case VMCS_GUEST_DEADLINE_SHADOW:
         case VMCS_GUEST_DEADLINE: {
-            return (cap_proc3 & PROC3_APIC_TIMER_VIRT) != 0;
+            return (caps->cap_proc3 & PROC3_APIC_TIMER_VIRT) != 0;
         }
         case VMCS_HLATP:
         case VMCS_HLAT_PREFIX_SIZE: {
-            return (cap_proc3 & PROC3_HLAT) != 0;
+            return (caps->cap_proc3 & PROC3_HLAT) != 0;
         }
         case VMCS_PID_POINTER_TABLE:
         case VMCS_LAST_PID_POINTER_INDEX: {
-            return (cap_proc3 & PROC3_IPI_VIRT) != 0;
+            return (caps->cap_proc3 & PROC3_IPI_VIRT) != 0;
         }
         case VMCS_GUEST_SPEC_CTRL: {
-            return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_SPEC_CTRL) != 0;
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_SPEC_CTRL) != 0;
         }
         case VMCS_HOST_SPEC_CTRL: {
-            return (cap_exit2 & EXIT2_LOAD_SPEC_CTRL) != 0;
+            return (caps->cap_exit2 & EXIT2_LOAD_SPEC_CTRL) != 0;
         }
         case VMCS_PML_ADDRESS:
         case VMCS_GUEST_PML_INDEX: {
@@ -672,7 +705,7 @@ static bool field_offered(uint32_t field) {
             return (proc2 & PROC2_VMCS_SHADOWING) != 0;
         }
         case VMCS_EPTP_LIST: {
-            return (proc2 & PROC2_VMFUNC) != 0 && (cap_vmfunc & VMFUNC_EPTP_SWITCHING) != 0;
+            return (proc2 & PROC2_VMFUNC) != 0 && (caps->cap_vmfunc & VMFUNC_EPTP_SWITCHING) != 0;
         }
         case VMCS_TSC_MULTIPLIER: {
             return (proc2 & PROC2_TSC_SCALING) != 0;
@@ -685,7 +718,7 @@ static bool field_offered(uint32_t field) {
             return (proc2 & PROC2_SPP) != 0;
         }
         case VMCS_EXIT_EXT_INSTR_INFO: {
-            return apx_info;
+            return caps->apx_info;
         }
         case VMCS_PLE_GAP:
         case VMCS_PLE_WINDOW: {
@@ -701,51 +734,51 @@ static bool field_offered(uint32_t field) {
         case VMCS_GUEST_S_CET:
         case VMCS_GUEST_SSP:
         case VMCS_GUEST_INTR_SSP_TABLE: {
-            return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_CET_STATE) != 0;
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_CET_STATE) != 0;
         }
         case VMCS_HOST_S_CET:
         case VMCS_HOST_SSP:
         case VMCS_HOST_INTR_SSP_TABLE: {
-            return ((uint32_t)(cap_true_exit >> 32) & EXIT_LOAD_CET_STATE) != 0;
+            return ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_LOAD_CET_STATE) != 0;
         }
         // SDM 325462-093 Vol. 3D, Table B-2.
         case VMCS_GUEST_UINV: {
-            return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_UINV) != 0
-                || ((uint32_t)(cap_true_exit >> 32) & EXIT_CLEAR_UINV) != 0;
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_UINV) != 0
+                || ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_CLEAR_UINV) != 0;
         }
         case VMCS_GUEST_LBR_CTL: {
-            return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_LBR_CTL) != 0
-                || ((uint32_t)(cap_true_exit >> 32) & EXIT_CLEAR_LBR_CTL) != 0;
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_LBR_CTL) != 0
+                || ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_CLEAR_LBR_CTL) != 0;
         }
         case VMCS_GUEST_PKRS: {
-            return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_PKRS) != 0;
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_PKRS) != 0;
         }
         case VMCS_HOST_PKRS: {
-            return ((uint32_t)(cap_true_exit >> 32) & EXIT_LOAD_PKRS) != 0;
+            return ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_LOAD_PKRS) != 0;
         }
         case VMCS_EXIT_CONTROLS2: {
-            return ((uint32_t)(cap_true_exit >> 32) & EXIT_ACTIVATE_SECONDARY) != 0;
+            return ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_ACTIVATE_SECONDARY) != 0;
         }
         case VMCS_INJECTED_EVENT_DATA:
         case VMCS_ORIGINAL_EVENT_DATA: {
             return vmx_fred_switched();
         }
         case VMCS_GUEST_PERF_GLOBAL_CTRL: {
-            return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_PERF_GLOBAL_CTRL) != 0
-                || ((uint32_t)(cap_true_exit >> 32) & EXIT_SAVE_PERF_GLOBAL_CTRL) != 0;
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_PERF_GLOBAL_CTRL) != 0
+                || ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_SAVE_PERF_GLOBAL_CTRL) != 0;
         }
         case VMCS_HOST_PERF_GLOBAL_CTRL: {
-            return ((uint32_t)(cap_true_exit >> 32) & EXIT_LOAD_PERF_GLOBAL_CTRL) != 0;
+            return ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_LOAD_PERF_GLOBAL_CTRL) != 0;
         }
         default: {
             uint32_t guest = (field - VMCS_GUEST_FRED) / 2;
             uint32_t host = (field - VMCS_HOST_FRED) / 2;
             if (field % 2 == 0 && guest < VMCS_FRED_FIELDS) {
-                return ((uint32_t)(cap_true_entry >> 32) & ENTRY_LOAD_FRED) != 0
-                    || (cap_exit2 & EXIT2_SAVE_FRED) != 0;
+                return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_FRED) != 0
+                    || (caps->cap_exit2 & EXIT2_SAVE_FRED) != 0;
             }
             if (field % 2 == 0 && host < VMCS_FRED_FIELDS) {
-                return (cap_exit2 & EXIT2_LOAD_FRED) != 0;
+                return (caps->cap_exit2 & EXIT2_LOAD_FRED) != 0;
             }
             return true;
         }
@@ -763,7 +796,7 @@ static int field_slot(uint32_t field) {
         return -1;
     }
     if (field >= VMCS_CR3_TARGET0 && field < VMCS_CR3_TARGET0 + 8
-     && (field - VMCS_CR3_TARGET0) / 2 >= cr3_targets) {
+     && (field - VMCS_CR3_TARGET0) / 2 >= nc()->cr3_targets) {
         return -1;
     }
     if (!field_offered(field & ~FIELD_HIGH)) {
@@ -804,7 +837,7 @@ static bool long_mode_64(struct vcpu *v) {
 // the field it extends (SDM 325462-093 Vol. 3C, Tables 30-14 and 30-15) laid
 // out alike (Intel APX 355828-009, 3.1.4.4.1).
 static uint64_t exit_instr_info(void) {
-    if (apx_info) {
+    if (nc()->apx_info) {
         return vmx_read(VMCS_EXIT_EXT_INSTR_INFO);
     }
     uint64_t info = vmx_read(VMCS_EXIT_INSTR_INFO);
@@ -898,7 +931,7 @@ bool nvmx_vmcall(struct vcpu *v) {
 // The physical addresses a VMX instruction takes, 4 KiB-aligned within the
 // processor's physical-address width.
 static bool valid_address(uintptr_t addr) {
-    return (addr & 0xfff) == 0 && (addr >> phys_width) == 0;
+    return (addr & 0xfff) == 0 && (addr >> nc()->phys_width) == 0;
 }
 
 // The VMCS at addr, whose region is at region, made current: its data copied
@@ -922,14 +955,17 @@ static void current_release(struct nvmx *n) {
 }
 
 static void vmxon(struct vcpu *v, struct nvmx *n, uint64_t info) {
+    const struct nvmx_caps *caps = nc();
     if (n->vmxon) {
         fail(v, ERROR_VMXON_IN_ROOT);
         return;
     }
     uint64_t cr0 = vcpu_cr0(v);
     uint64_t cr4 = vcpu_cr4(v);
-    if ((cr0 & cap_cr0_fixed0) != cap_cr0_fixed0 || (cr0 & ~cap_cr0_fixed1) != 0
-     || (cr4 & cap_cr4_fixed0) != cap_cr4_fixed0 || (cr4 & ~cap_cr4_fixed1) != 0) {
+    if ((cr0 & caps->cap_cr0_fixed0) != caps->cap_cr0_fixed0
+     || (cr0 & ~caps->cap_cr0_fixed1) != 0
+     || (cr4 & caps->cap_cr4_fixed0) != caps->cap_cr4_fixed0
+     || (cr4 & ~caps->cap_cr4_fixed1) != 0) {
         vcpu_inject_exception(v, 13, true, 0);
         return;
     }
@@ -949,7 +985,7 @@ static void vmxon(struct vcpu *v, struct nvmx *n, uint64_t info) {
     n->region12 = NULL;
     n->vmcs12 = NULL;
     // Outside VMX operation, the guest's VMREAD and VMWRITE are to fault.
-    if (shadowing) {
+    if (caps->shadowing) {
         vmx_write(VMCS_PROC_CONTROLS2, vmx_read(VMCS_PROC_CONTROLS2) | PROC2_VMCS_SHADOWING);
     }
     succeed(v);
@@ -958,7 +994,7 @@ static void vmxon(struct vcpu *v, struct nvmx *n, uint64_t info) {
 static void vmxoff(struct vcpu *v, struct nvmx *n) {
     shadow_store(v, n);
     shadow_unload();
-    if (shadowing) {
+    if (nc()->shadowing) {
         vmx_write(
             VMCS_PROC_CONTROLS2, vmx_read(VMCS_PROC_CONTROLS2) & ~(uint64_t)PROC2_VMCS_SHADOWING
         );
@@ -1014,7 +1050,7 @@ static void vmptrld(struct vcpu *v, struct nvmx *n, uint64_t info) {
     uint32_t revision = *(volatile uint32_t *)region;
     bool shadow = (revision & VMCS12_SHADOW) != 0;
     if ((revision & ~VMCS12_SHADOW) != VMCS12_REVISION
-     || (shadow && (cap_proc2 >> 32 & PROC2_VMCS_SHADOWING) == 0)) {
+     || (shadow && (nc()->cap_proc2 >> 32 & PROC2_VMCS_SHADOWING) == 0)) {
         fail(v, ERROR_VMPTRLD_REVISION);
         return;
     }
@@ -1209,63 +1245,60 @@ static const uint16_t shadow_exit_information[] = {
     VMCS_EXIT_INSTR_LEN, VMCS_GUEST_LINEAR_ADDR, VMCS_GUEST_PHYS_ADDR
 };
 
-// What the shadow VMCS holds, and of it what the guest writes there.
-static uint16_t shadow_loaded[48];
-static size_t shadow_loaded_count;
-static uint16_t shadow_stored[48];
-static size_t shadow_stored_count;
-
-static void shadow_field(uint16_t field, bool written) {
+static void shadow_field(struct nvmx_caps *c, uint16_t field, bool written) {
     if (field_slot(field) < 0) {
         return;
     }
-    vmread_bitmap[field >> 3] &= (uint8_t)~((uint32_t)1 << (field & 7));
-    shadow_loaded[shadow_loaded_count++] = field;
+    c->vmread_bitmap[field >> 3] &= (uint8_t)~((uint32_t)1 << (field & 7));
+    c->shadow_loaded[c->shadow_loaded_count++] = field;
     if (FIELD_WIDTH(field) == FIELD_WIDTH_64) {
-        vmread_bitmap[(field | FIELD_HIGH) >> 3] &= (uint8_t)~((uint32_t)1
-                                                            << ((field | FIELD_HIGH) & 7));
+        c->vmread_bitmap[(field | FIELD_HIGH) >> 3] &= (uint8_t)~((uint32_t)1
+                                                               << ((field | FIELD_HIGH) & 7));
     }
     if (written) {
-        vmwrite_bitmap[field >> 3] &= (uint8_t)~((uint32_t)1 << (field & 7));
-        shadow_stored[shadow_stored_count++] = field;
+        c->vmwrite_bitmap[field >> 3] &= (uint8_t)~((uint32_t)1 << (field & 7));
+        c->shadow_stored[c->shadow_stored_count++] = field;
     }
 }
 
-static void shadowing_init(uint64_t misc) {
-    shadowing = vmx_secondary_allowed(PROC2_VMCS_SHADOWING);
-    if (!shadowing) {
+static void shadowing_init(struct nvmx_caps *c, uint64_t misc) {
+    c->shadowing = vmx_secondary_allowed(PROC2_VMCS_SHADOWING);
+    if (!c->shadowing) {
         return;
     }
-    vmread_bitmap = page_alloc(1);
-    vmwrite_bitmap = page_alloc(1);
-    memset(vmread_bitmap, 0xff, PAGE_SIZE);
-    memset(vmwrite_bitmap, 0xff, PAGE_SIZE);
+    c->vmread_bitmap = page_alloc(1);
+    c->vmwrite_bitmap = page_alloc(1);
+    memset(c->vmread_bitmap, 0xff, PAGE_SIZE);
+    memset(c->vmwrite_bitmap, 0xff, PAGE_SIZE);
     for (size_t i = 0; i < ARRAY_COUNT(shadow_read_write); i++) {
-        shadow_field(shadow_read_write[i], true);
+        shadow_field(c, shadow_read_write[i], true);
     }
     for (size_t i = 0; i < ARRAY_COUNT(shadow_read_only); i++) {
-        shadow_field(shadow_read_only[i], false);
+        shadow_field(c, shadow_read_only[i], false);
     }
     for (size_t i = 0; (misc & MISC_VMWRITE_ANY) != 0 && i < ARRAY_COUNT(shadow_exit_information);
          i++) {
-        shadow_field(shadow_exit_information[i], false);
+        shadow_field(c, shadow_exit_information[i], false);
     }
 }
 
 static bool field_shadowed(uint32_t field) {
-    return shadowing && (vmread_bitmap[(field & 0x7fff) >> 3] & ((uint32_t)1 << (field & 7))) == 0;
+    const struct nvmx_caps *caps = nc();
+    return caps->shadowing
+        && (caps->vmread_bitmap[(field & 0x7fff) >> 3] & ((uint32_t)1 << (field & 7))) == 0;
 }
 
 // The guest's current VMCS for VMCS shadowing: its fields in the shadow VMCS,
 // which the link pointer then names. After an exit, only those exits change:
 // the rest change by the guest's own VMWRITEs, which go there.
 static void shadow_load(struct vcpu *v, struct nvmx *n, bool all) {
-    if (!shadowing) {
+    const struct nvmx_caps *caps = nc();
+    if (!caps->shadowing) {
         return;
     }
     vmx_other_vmcs(v, n->shadow);
-    for (size_t i = 0; i < shadow_loaded_count; i++) {
-        uint16_t field = shadow_loaded[i];
+    for (size_t i = 0; i < caps->shadow_loaded_count; i++) {
+        uint16_t field = caps->shadow_loaded[i];
         if (all || FIELD_TYPE(field) == FIELD_TYPE_EXIT_INFO
          || FIELD_TYPE(field) == FIELD_TYPE_GUEST || field == VMCS_ENTRY_INTR_INFO) {
             vmx_other_write(field, get12(n, field));
@@ -1277,12 +1310,13 @@ static void shadow_load(struct vcpu *v, struct nvmx *n, bool all) {
 
 // What the guest wrote through VMCS shadowing, into VMCS12.
 static void shadow_store(struct vcpu *v, struct nvmx *n) {
-    if (!shadowing || n->vmcs12 == NULL) {
+    const struct nvmx_caps *caps = nc();
+    if (!caps->shadowing || n->vmcs12 == NULL) {
         return;
     }
     vmx_other_vmcs(v, n->shadow);
-    for (size_t i = 0; i < shadow_stored_count; i++) {
-        set12(n, shadow_stored[i], vmx_other_read(shadow_stored[i]));
+    for (size_t i = 0; i < caps->shadow_stored_count; i++) {
+        set12(n, caps->shadow_stored[i], vmx_other_read(caps->shadow_stored[i]));
     }
     vmx_own_vmcs(v);
 }
@@ -1290,7 +1324,7 @@ static void shadow_store(struct vcpu *v, struct nvmx *n) {
 // No current VMCS: VMCS shadowing then fails VMREAD and VMWRITE as they should
 // (SDM 325462-093 Vol. 3C, 33.3).
 static void shadow_unload(void) {
-    if (shadowing) {
+    if (nc()->shadowing) {
         vmx_write(VMCS_LINK_POINTER, ~(uint64_t)0);
     }
 }
@@ -1400,9 +1434,10 @@ static void cet_write(const struct cet_state *state) {
 // A list of MSR entries, 16 bytes each, its last byte within the address width
 // too (SDM 325462-093 Vol. 3C, 29.2.1.2, 29.2.1.3).
 static bool msr_list_valid(uintptr_t address, size_t count) {
+    const struct nvmx_caps *caps = nc();
     return count == 0
-        || ((address & 15) == 0 && (address >> phys_width) == 0
-         && ((address + count * 16 - 1) >> phys_width) == 0);
+        || ((address & 15) == 0 && (address >> caps->phys_width) == 0
+         && ((address + count * 16 - 1) >> caps->phys_width) == 0);
 }
 
 // An entry in the guest's RAM, or NULL.
@@ -1456,31 +1491,33 @@ static bool ept12(const struct nvmx *n) {
 // bit 7 Table 27-9 gives supervisor shadow-stack control where the processor
 // supports it.
 static bool eptp_valid(uint64_t eptp) {
+    const struct nvmx_caps *caps = nc();
     uint64_t type = eptp & 7;
     size_t levels = EPTP_LEVELS(eptp);
-    return ((type == EPTP_UC && (cap_ept_vpid & EPT_CAP_UC) != 0)
-         || (type == EPTP_WB && (cap_ept_vpid & EPT_CAP_WB) != 0))
-        && ((levels == 4 && (cap_ept_vpid & EPT_CAP_WALK_4) != 0)
-         || (levels == 5 && (cap_ept_vpid & EPT_CAP_WALK_5) != 0))
-        && ((eptp & EPTP_AD) == 0 || (cap_ept_vpid & EPT_CAP_AD) != 0)
+    return ((type == EPTP_UC && (caps->cap_ept_vpid & EPT_CAP_UC) != 0)
+         || (type == EPTP_WB && (caps->cap_ept_vpid & EPT_CAP_WB) != 0))
+        && ((levels == 4 && (caps->cap_ept_vpid & EPT_CAP_WALK_4) != 0)
+         || (levels == 5 && (caps->cap_ept_vpid & EPT_CAP_WALK_5) != 0))
+        && ((eptp & EPTP_AD) == 0 || (caps->cap_ept_vpid & EPT_CAP_AD) != 0)
         && ((eptp & EPTP_SUPERVISOR_SHADOW_STACK) == 0
-         || (cap_ept_vpid & EPT_CAP_SHADOW_STACK) != 0)
+         || (caps->cap_ept_vpid & EPT_CAP_SHADOW_STACK) != 0)
         && (eptp & EPTP_RESERVED) == 0
-        && (eptp >> phys_width) == 0;
+        && (eptp >> caps->phys_width) == 0;
 }
 
 // SDM 325462-093 Vol. 3C, 31.3.3.1.
 static bool ept12_misconfigured(uint64_t e, size_t level, bool leaf, bool mbec, bool pw) {
+    const struct nvmx_caps *caps = nc();
     if ((e & EPT_R) == 0) {
         if ((e & EPT_W) != 0 || (pw && leaf && (e & EPT_PAGING_WRITE) != 0)) {
             return true;
         }
-        if ((cap_ept_vpid & EPT_CAP_EXEC_ONLY) == 0
+        if ((caps->cap_ept_vpid & EPT_CAP_EXEC_ONLY) == 0
          && ((e & EPT_X) != 0 || (mbec && (e & EPT_XU) != 0))) {
             return true;
         }
     }
-    if ((e & PTE_ADDRESS & ~(((uint64_t)1 << phys_width) - 1)) != 0) {
+    if ((e & PTE_ADDRESS & ~(((uint64_t)1 << caps->phys_width) - 1)) != 0) {
         return true;
     }
     if (!leaf) {
@@ -1490,8 +1527,8 @@ static bool ept12_misconfigured(uint64_t e, size_t level, bool leaf, bool mbec, 
     if (type == 2 || type == 3 || type == 7) {
         return true;
     }
-    if ((level == 1 && (cap_ept_vpid & EPT_CAP_2M) == 0)
-     || (level == 2 && (cap_ept_vpid & EPT_CAP_1G) == 0)) {
+    if ((level == 1 && (caps->cap_ept_vpid & EPT_CAP_2M) == 0)
+     || (level == 2 && (caps->cap_ept_vpid & EPT_CAP_1G) == 0)) {
         return true;
     }
     return (e & PTE_ADDRESS & (x86_level_size(level) - 1)) != 0;
@@ -1586,7 +1623,7 @@ static int spp12_walk(const struct nvmx *n, uintptr_t gpa, uint64_t *vector) {
         if ((e & 1) == 0) {
             return EPT12_SPP_MISS;
         }
-        if ((e & SPP_ENTRY_RESERVED) != 0 || (e >> phys_width) != 0) {
+        if ((e & SPP_ENTRY_RESERVED) != 0 || (e >> nc()->phys_width) != 0) {
             return EPT12_SPP_MISCONFIG;
         }
         table = e & PTE_ADDRESS;
@@ -1808,7 +1845,7 @@ static uint64_t ept12_qual(const struct nvmx *n, uint64_t access, const struct e
     uint64_t kept = EPT_QUAL_READ | EPT_QUAL_WRITE | EPT_QUAL_FETCH
                   | EPT_QUAL_LINEAR | EPT_QUAL_TRANSLATION | EPT_QUAL_NMI_UNBLOCKED
                   | EPT_QUAL_SHADOW_STACK | EPT_QUAL_GUEST_PAGING_VERIFY | EPT_QUAL_ASYNC;
-    if ((cap_ept_vpid & EPT_CAP_ADVANCED_INFO) != 0) {
+    if ((nc()->cap_ept_vpid & EPT_CAP_ADVANCED_INFO) != 0) {
         kept |= EPT_QUAL_USER | EPT_QUAL_WRITABLE | EPT_QUAL_XD;
     }
     uint64_t rights = (w->rights & (EPT_R | EPT_W | EPT_X)) << EPT_QUAL_RIGHTS_SHIFT;
@@ -2031,6 +2068,7 @@ static uint64_t ept02_leaf(
 // guest's only where it is VMCS02's APIC-access page. Returns the rights it
 // got, its supervisor shadow-stack bit with them.
 static uint64_t ept02_fill(struct nvmx *n, uintptr_t gpa, const struct ept12_walk *w) {
+    const struct nvmx_caps *caps = nc();
     uintptr_t hpa;
     uint32_t prot;
     uint8_t memtype;
@@ -2047,8 +2085,8 @@ static uint64_t ept02_fill(struct nvmx *n, uintptr_t gpa, const struct ept12_wal
     if (level > w->level) {
         level = w->level;
     }
-    if (level > ept02_level_max) {
-        level = ept02_level_max;
+    if (level > caps->ept02_level_max) {
+        level = caps->ept02_level_max;
     }
     uint64_t leaf = ept02_leaf(n, w, hpa, prot, memtype, level);
     if (leaf == 0) {
@@ -2155,19 +2193,22 @@ static bool ept02_allows(const struct nvmx *n, uint64_t rights, uint64_t access)
 // The checks on the controls ReBIOS does not leave to the processor's on
 // VMCS02 (SDM 325462-093 Vol. 3C, 29.2.1).
 static bool controls_valid(const struct nvmx *n) {
+    const struct nvmx_caps *caps = nc();
     uint64_t pin = get12(n, VMCS_PIN_CONTROLS);
     uint64_t proc = get12(n, VMCS_PROC_CONTROLS);
     uint64_t proc2 = (proc & PROC_SECONDARY_CONTROLS) != 0 ? get12(n, VMCS_PROC_CONTROLS2) : 0;
     uint64_t exit = get12(n, VMCS_EXIT_CONTROLS);
-    if (!allowed(pin, cap_true_pin) || !allowed(proc, cap_true_proc)
-     || !allowed(exit, cap_true_exit) || !allowed(get12(n, VMCS_ENTRY_CONTROLS), cap_true_entry)
-     || ((proc & PROC_SECONDARY_CONTROLS) != 0 && !allowed(proc2, cap_proc2))) {
+    if (!allowed(pin, caps->cap_true_pin)
+     || !allowed(proc, caps->cap_true_proc)
+     || !allowed(exit, caps->cap_true_exit)
+     || !allowed(get12(n, VMCS_ENTRY_CONTROLS), caps->cap_true_entry)
+     || ((proc & PROC_SECONDARY_CONTROLS) != 0 && !allowed(proc2, caps->cap_proc2))) {
         return false;
     }
-    if ((exit2_12(n) & ~cap_exit2) != 0 || (proc3_12(n) & ~cap_proc3) != 0) {
+    if ((exit2_12(n) & ~caps->cap_exit2) != 0 || (proc3_12(n) & ~caps->cap_proc3) != 0) {
         return false;
     }
-    if (get12(n, VMCS_CR3_TARGET_COUNT) > cr3_targets
+    if (get12(n, VMCS_CR3_TARGET_COUNT) > caps->cr3_targets
      || ((pin & PIN_VIRTUAL_NMIS) != 0 && (pin & PIN_NMI_EXITING) == 0)
      || ((proc & PROC_NMI_WINDOW_EXITING) != 0 && (pin & PIN_VIRTUAL_NMIS) == 0)
      || ((exit & EXIT_SAVE_PREEMPTION_TIMER) != 0 && (pin & PIN_PREEMPTION_TIMER) == 0)) {
@@ -2208,7 +2249,8 @@ static bool controls_valid(const struct nvmx *n) {
     if ((proc3 & PROC3_IPI_VIRT) != 0) {
         uint64_t table = get12(n, VMCS_PID_POINTER_TABLE);
         uint64_t last = table + 8 * get12(n, VMCS_LAST_PID_POINTER_INDEX);
-        if ((table & 7) != 0 || (table >> phys_width) != 0 || (last >> phys_width) != 0) {
+        if ((table & 7) != 0 || (table >> caps->phys_width) != 0
+         || (last >> caps->phys_width) != 0) {
             return false;
         }
     }
@@ -2224,7 +2266,7 @@ static bool controls_valid(const struct nvmx *n) {
         uint64_t desc = get12(n, VMCS_POSTED_INTR_DESC);
         if ((proc2 & PROC2_VIRT_INTR_DELIVERY) == 0 || (exit & EXIT_ACK_INTR_ON_EXIT) == 0
          || (get12(n, VMCS_POSTED_INTR_NV) >> 8) != 0 || (desc & 0x3f) != 0
-         || (desc >> phys_width) != 0) {
+         || (desc >> caps->phys_width) != 0) {
             return false;
         }
     }
@@ -2245,7 +2287,7 @@ static bool controls_valid(const struct nvmx *n) {
     }
     if ((proc2 & PROC2_VMFUNC) != 0) {
         uint64_t functions = get12(n, VMCS_VMFUNC_CONTROLS);
-        if ((functions & ~cap_vmfunc) != 0
+        if ((functions & ~caps->cap_vmfunc) != 0
          || ((functions & VMFUNC_EPTP_SWITCHING) != 0
           && ((proc2 & PROC2_EPT) == 0 || !valid_address(get12(n, VMCS_EPTP_LIST))))) {
             return false;
@@ -2260,7 +2302,7 @@ static bool controls_valid(const struct nvmx *n) {
     // where the processor takes it.
     uint64_t injected = get12(n, VMCS_ENTRY_INTR_INFO);
     if ((injected & INTR_INFO_VALID) != 0 && (injected & INTR_INFO_NESTED_EXCEPTION) != 0
-     && ((cap_basic & BASIC_NESTED_EXCEPTION) == 0
+     && ((caps->cap_basic & BASIC_NESTED_EXCEPTION) == 0
       || (injected & ((uint32_t)7 << 8)) != INTR_TYPE_HW_EXCEPTION)) {
         return false;
     }
@@ -2286,6 +2328,7 @@ static bool controls_valid(const struct nvmx *n) {
 // 325462-093 Vol. 3C, 29.2.2 to 29.2.4), which the exits of the guest's guest
 // load into VMCS01.
 static bool host_state_valid(struct vcpu *v, const struct nvmx *n) {
+    const struct nvmx_caps *caps = nc();
     uint64_t exit = get12(n, VMCS_EXIT_CONTROLS);
     bool host64 = (exit & EXIT_HOST_ADDR_SPACE_SIZE) != 0;
     uint64_t cr0 = get12(n, VMCS_HOST_CR0);
@@ -2297,8 +2340,8 @@ static bool host_state_valid(struct vcpu *v, const struct nvmx *n) {
     if ((cpuid(7, 1).eax & CPUID_7_1_EAX_LAM) != 0) {
         cr3 &= ~(CR3_LAM_U57 | CR3_LAM_U48);
     }
-    if ((cr0 & cap_cr0_fixed0) != cap_cr0_fixed0 || (cr0 & ~cap_cr0_fixed1) != 0
-     || (cr4 & cap_cr4_fixed0) != cap_cr4_fixed0 || (cr4 & ~cap_cr4_fixed1) != 0
+    if ((cr0 & caps->cap_cr0_fixed0) != caps->cap_cr0_fixed0 || (cr0 & ~caps->cap_cr0_fixed1) != 0
+     || (cr4 & caps->cap_cr4_fixed0) != caps->cap_cr4_fixed0 || (cr4 & ~caps->cap_cr4_fixed1) != 0
      || ((cr4 & CR4_CET) != 0 && (cr0 & CR0_WP) == 0) || (cr3 >> width) != 0) {
         return false;
     }
@@ -3153,6 +3196,7 @@ static bool ipiv_moved(struct nvmx *n) {
 // gets it, and is posted as the processor would have; any other is the guest's
 // (SDM 325462-093 Vol. 3C, 32.1.6.2, 32.4.3.2, 32.5).
 static bool ipiv_exit(struct vcpu *v, struct nvmx *n) {
+    const struct nvmx_caps *caps = nc();
     if (n->vapic == NULL || n->ipiv_table == NULL) {
         return false;
     }
@@ -3174,7 +3218,8 @@ static bool ipiv_exit(struct vcpu *v, struct nvmx *n) {
     }
     uint64_t pid12 = entry & ~(uint64_t)1;
     uint8_t *pid_page = guest_mem_page(page_down(pid12));
-    if (page == NULL || ((entry & 0x3f) == 1 && (entry >> phys_width) == 0 && pid_page == NULL)) {
+    if (page == NULL
+     || ((entry & 0x3f) == 1 && (entry >> caps->phys_width) == 0 && pid_page == NULL)) {
         if (!ipiv_memory_logged) {
             ipiv_memory_logged = true;
             printf(
@@ -3185,7 +3230,7 @@ static bool ipiv_exit(struct vcpu *v, struct nvmx *n) {
         }
         return false;
     }
-    if ((entry & 0x3f) != 1 || (entry >> phys_width) != 0) {
+    if ((entry & 0x3f) != 1 || (entry >> caps->phys_width) != 0) {
         return false;
     }
     uint32_t *pid = (uint32_t *)(pid_page + (pid12 & 0xfff));
@@ -3283,6 +3328,7 @@ static void apic_virtualisation(struct nvmx *n, struct apic_controls *c) {
 }
 
 static void write_vmcs02(struct vcpu *v, struct nvmx *n, const struct l1_values *l1) {
+    const struct nvmx_caps *caps = nc();
     uint64_t pin = get12(n, VMCS_PIN_CONTROLS);
     uint64_t proc = get12(n, VMCS_PROC_CONTROLS);
     uint64_t proc2 = (proc & PROC_SECONDARY_CONTROLS) != 0 ? get12(n, VMCS_PROC_CONTROLS2) : 0;
@@ -3320,7 +3366,7 @@ static void write_vmcs02(struct vcpu *v, struct nvmx *n, const struct l1_values 
     // The guest's MSR-list instructions run as its guest's, against VMCS02's
     // MSR bitmap, and its virtualisation of IA32_SPEC_CTRL with its own mask
     // and shadow, which the processor's WRMSRs write.
-    if (cap_proc3 != 0) {
+    if (caps->cap_proc3 != 0) {
         vmx_write(VMCS_TERTIARY_CONTROLS, proc3_12(n));
     }
     if ((proc3_12(n) & PROC3_SPEC_CTRL_VIRT) != 0) {
@@ -3350,7 +3396,7 @@ static void write_vmcs02(struct vcpu *v, struct nvmx *n, const struct l1_values 
     }
     // And its APIC-timer virtualisation, whose guest deadline is by the TSC
     // the guest reads, offset from the processor's.
-    if ((cap_proc3 & PROC3_APIC_TIMER_VIRT) != 0) {
+    if ((caps->cap_proc3 & PROC3_APIC_TIMER_VIRT) != 0) {
         uint64_t deadline = 0;
         if ((proc3_12(n) & PROC3_APIC_TIMER_VIRT) != 0) {
             deadline = get12(n, VMCS_GUEST_DEADLINE);
@@ -3417,7 +3463,7 @@ static void write_vmcs02(struct vcpu *v, struct nvmx *n, const struct l1_values 
     uint64_t cr4_mask = get12(n, VMCS_CR4_MASK);
     vmx_write(VMCS_CR4_MASK, cr4_mask | hidden);
     vmx_write(VMCS_CR4_SHADOW, get12(n, VMCS_CR4_SHADOW) & ~(hidden & ~cr4_mask));
-    for (size_t i = 0; i < cr3_targets; i++) {
+    for (size_t i = 0; i < caps->cr3_targets; i++) {
         vmx_write(VMCS_CR3_TARGET0 + 2 * i, get12(n, VMCS_CR3_TARGET0 + 2 * i));
     }
     // The offset is nvmx_tsc_offset()'s, which vmx_run() writes before each
@@ -3724,7 +3770,7 @@ static void posted_leave(struct vcpu *v, struct nvmx *n, bool entered) {
 
 // What is left of the VMX-preemption timer of the guest's guest.
 static uint64_t timer_left(const struct nvmx *n) {
-    uint64_t now = rdtsc() >> timer_rate;
+    uint64_t now = rdtsc() >> nc()->timer_rate;
     return n->timer_deadline > now ? n->timer_deadline - now : 0;
 }
 
@@ -3743,6 +3789,7 @@ static void exit_to_l1(
     uint32_t intr_error,
     bool processor
 ) {
+    const struct nvmx_caps *caps = nc();
     bool nmi = (reason & 0xffff) == EXIT_REASON_EXCEPTION_NMI
             && (intr_info & ((uint32_t)7 << 8)) == INTR_TYPE_NMI;
     bool failed = (reason & EXIT_REASON_ENTRY_FAILURE) != 0;
@@ -3753,7 +3800,7 @@ static void exit_to_l1(
         save_l2_state(n);
         // Every exit saves the guest deadline (SDM 325462-093 Vol. 3C,
         // 30.3.4).
-        if ((cap_proc3 & PROC3_APIC_TIMER_VIRT) != 0) {
+        if ((caps->cap_proc3 & PROC3_APIC_TIMER_VIRT) != 0) {
             uint64_t deadline = vmx_read(VMCS_GUEST_DEADLINE);
             set12(n, VMCS_GUEST_DEADLINE, deadline != 0 ? deadline + v->tsc_offset : 0);
         }
@@ -3777,7 +3824,7 @@ static void exit_to_l1(
         for (size_t i = 0; i < ARRAY_COUNT(exit_fields); i++) {
             set12(n, exit_fields[i], vmx_read(exit_fields[i]));
         }
-        if (apx_info) {
+        if (caps->apx_info) {
             set12(n, VMCS_EXIT_EXT_INSTR_INFO, vmx_read(VMCS_EXIT_EXT_INSTR_INFO));
         }
         if (vmx_fred_switched()) {
@@ -3791,7 +3838,7 @@ static void exit_to_l1(
         for (size_t i = 0; i < ARRAY_COUNT(exit_fields); i++) {
             set12(n, exit_fields[i], 0);
         }
-        if (apx_info) {
+        if (caps->apx_info) {
             set12(n, VMCS_EXIT_EXT_INSTR_INFO, 0);
         }
         set12(n, VMCS_EXIT_INTR_INFO, intr_info);
@@ -3918,6 +3965,7 @@ static bool inactive_valid(const struct nvmx *n, uint64_t activity) {
 }
 
 static void vmlaunch(struct vcpu *v, struct nvmx *n, bool resume) {
+    const struct nvmx_caps *caps = nc();
     // A branch retired, whether the entry fails or not, as Linux 7.3's KVM
     // counts it (vmx/nested.c, nested_vmx_run()); a failure is an instruction
     // retired too.
@@ -3982,7 +4030,8 @@ static void vmlaunch(struct vcpu *v, struct nvmx *n, bool resume) {
         n->pml_watched = 0;
     }
     if ((get12(n, VMCS_PIN_CONTROLS) & PIN_PREEMPTION_TIMER) != 0) {
-        n->timer_deadline = (rdtsc() >> timer_rate) + (uint32_t)get12(n, VMCS_PREEMPTION_TIMER);
+        n->timer_deadline = (rdtsc() >> caps->timer_rate)
+                          + (uint32_t)get12(n, VMCS_PREEMPTION_TIMER);
     }
     v->redeliver = 0;
     // What the guest injects goes before the hypervisor's own deliveries.
@@ -3994,7 +4043,8 @@ static void vmlaunch(struct vcpu *v, struct nvmx *n, bool resume) {
     // states it does not enter VMCS02 in (SDM 325462-093 Vol. 3C, 29.3.1.1,
     // 29.3.1.5).
     uint64_t cr4 = get12(n, VMCS_GUEST_CR4);
-    if ((cr4 & cap_cr4_fixed0) != cap_cr4_fixed0 || (cr4 & ~cap_cr4_fixed1) != 0) {
+    if ((cr4 & caps->cap_cr4_fixed0) != caps->cap_cr4_fixed0
+     || (cr4 & ~caps->cap_cr4_fixed1) != 0) {
         entry_failure(v, n, EXIT_REASON_INVALID_GUEST_STATE, QUAL_GUEST_STATE);
         return;
     }
@@ -4048,9 +4098,10 @@ static bool read_descriptor(struct vcpu *v, uint64_t info, uint64_t desc[static 
 }
 
 static void invept(struct vcpu *v, struct nvmx *n, uint64_t info) {
+    const struct nvmx_caps *caps = nc();
     uint64_t type = operand_register(v, info);
-    if (!(type == 1 && (cap_ept_vpid & EPT_CAP_INVEPT_SINGLE) != 0)
-     && !(type == 2 && (cap_ept_vpid & EPT_CAP_INVEPT_ALL) != 0)) {
+    if (!(type == 1 && (caps->cap_ept_vpid & EPT_CAP_INVEPT_SINGLE) != 0)
+     && !(type == 2 && (caps->cap_ept_vpid & EPT_CAP_INVEPT_ALL) != 0)) {
         fail(v, ERROR_INVALID_OPERAND);
         return;
     }
@@ -4087,7 +4138,7 @@ static void invvpid(struct vcpu *v, struct nvmx *n, uint64_t info) {
         VPID_CAP_INVVPID_GLOBALS
     };
     uint64_t type = operand_register(v, info);
-    if (type > 3 || (cap_ept_vpid & types[type]) == 0) {
+    if (type > 3 || (nc()->cap_ept_vpid & types[type]) == 0) {
         fail(v, ERROR_INVALID_OPERAND);
         return;
     }
@@ -4107,15 +4158,16 @@ static void invvpid(struct vcpu *v, struct nvmx *n, uint64_t info) {
 }
 
 void nvmx_instruction(struct vcpu *v, uint32_t reason) {
+    const struct nvmx_caps *caps = nc();
     struct nvmx *n = v->nvmx;
     // The processor raises these itself in real mode, virtual-8086 mode, and
     // compatibility mode, but not for the guest's CR4.VMXE, which only the
     // shadow has, nor for what the guest is not offered (SDM 325462-093 Vol.
     // 3C, 33.3).
-    bool invept_offered = (cap_proc2 >> 32 & PROC2_EPT) != 0
-                       && (cap_ept_vpid & EPT_CAP_INVEPT) != 0;
-    bool invvpid_offered = (cap_proc2 >> 32 & PROC2_VPID) != 0
-                        && (cap_ept_vpid & VPID_CAP_INVVPID) != 0;
+    bool invept_offered = (caps->cap_proc2 >> 32 & PROC2_EPT) != 0
+                       && (caps->cap_ept_vpid & EPT_CAP_INVEPT) != 0;
+    bool invvpid_offered = (caps->cap_proc2 >> 32 & PROC2_VPID) != 0
+                        && (caps->cap_ept_vpid & VPID_CAP_INVVPID) != 0;
     if (n == NULL
      || (vcpu_cr4(v) & CR4_VMXE) == 0
      || (reason != EXIT_REASON_VMXON && !n->vmxon)
@@ -4824,6 +4876,7 @@ bool nvmx_before_entry(struct vcpu *v) {
 }
 
 bool nvmx_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
+    const struct nvmx_caps *caps = nc();
     (void)v;
     *fault = false;
     if (!nvmx_enabled) {
@@ -4831,93 +4884,93 @@ bool nvmx_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
     }
     switch (msr) {
         case MSR_IA32_VMX_BASIC: {
-            *value = cap_basic;
+            *value = caps->cap_basic;
             return true;
         }
         case MSR_IA32_VMX_PINBASED_CTLS: {
-            *value = cap_pin;
+            *value = caps->cap_pin;
             return true;
         }
         case MSR_IA32_VMX_PROCBASED_CTLS: {
-            *value = cap_proc;
+            *value = caps->cap_proc;
             return true;
         }
         case MSR_IA32_VMX_EXIT_CTLS: {
-            *value = cap_exit;
+            *value = caps->cap_exit;
             return true;
         }
         case MSR_IA32_VMX_ENTRY_CTLS: {
-            *value = cap_entry;
+            *value = caps->cap_entry;
             return true;
         }
         case MSR_IA32_VMX_MISC: {
-            *value = cap_misc;
+            *value = caps->cap_misc;
             return true;
         }
         case MSR_IA32_VMX_CR0_FIXED0: {
-            *value = cap_cr0_fixed0;
+            *value = caps->cap_cr0_fixed0;
             return true;
         }
         case MSR_IA32_VMX_CR0_FIXED1: {
-            *value = cap_cr0_fixed1;
+            *value = caps->cap_cr0_fixed1;
             return true;
         }
         case MSR_IA32_VMX_CR4_FIXED0: {
-            *value = cap_cr4_fixed0;
+            *value = caps->cap_cr4_fixed0;
             return true;
         }
         case MSR_IA32_VMX_CR4_FIXED1: {
-            *value = cap_cr4_fixed1;
+            *value = caps->cap_cr4_fixed1;
             return true;
         }
         case MSR_IA32_VMX_VMCS_ENUM: {
-            *value = cap_vmcs_enum;
+            *value = caps->cap_vmcs_enum;
             return true;
         }
         case MSR_IA32_VMX_PROCBASED_CTLS2: {
-            *value = cap_proc2;
+            *value = caps->cap_proc2;
             return true;
         }
         case MSR_IA32_VMX_TRUE_PINBASED_CTLS: {
-            *value = cap_true_pin;
+            *value = caps->cap_true_pin;
             return true;
         }
         case MSR_IA32_VMX_TRUE_PROCBASED_CTLS: {
-            *value = cap_true_proc;
+            *value = caps->cap_true_proc;
             return true;
         }
         case MSR_IA32_VMX_TRUE_EXIT_CTLS: {
-            *value = cap_true_exit;
+            *value = caps->cap_true_exit;
             return true;
         }
         case MSR_IA32_VMX_TRUE_ENTRY_CTLS: {
-            *value = cap_true_entry;
+            *value = caps->cap_true_entry;
             return true;
         }
         // It exists only with EPT or VPIDs (SDM 325462-093 Vol. 3D, A.10).
         case MSR_IA32_VMX_EPT_VPID_CAP: {
-            *fault = (cap_proc2 >> 32 & (PROC2_EPT | PROC2_VPID)) == 0;
-            *value = cap_ept_vpid;
+            *fault = (caps->cap_proc2 >> 32 & (PROC2_EPT | PROC2_VPID)) == 0;
+            *value = caps->cap_ept_vpid;
             return true;
         }
         // It exists only with VM functions (SDM 325462-093 Vol. 3D, A.11).
         case MSR_IA32_VMX_VMFUNC: {
-            *fault = (cap_proc2 >> 32 & PROC2_VMFUNC) == 0;
-            *value = cap_vmfunc;
+            *fault = (caps->cap_proc2 >> 32 & PROC2_VMFUNC) == 0;
+            *value = caps->cap_vmfunc;
             return true;
         }
         // It exists where the tertiary controls do (SDM 325462-093 Vol. 3D,
         // A.3.4).
         case MSR_IA32_VMX_PROCBASED_CTLS3: {
-            *fault = (cap_true_proc >> 32 & PROC_TERTIARY_CONTROLS) == 0;
-            *value = cap_proc3;
+            *fault = (caps->cap_true_proc >> 32 & PROC_TERTIARY_CONTROLS) == 0;
+            *value = caps->cap_proc3;
             return true;
         }
         // It exists where the secondary VM-exit controls do (SDM 325462-093
         // Vol. 3D, A.4.2).
         case MSR_IA32_VMX_EXIT_CTLS2: {
-            *fault = ((uint32_t)(cap_true_exit >> 32) & EXIT_ACTIVATE_SECONDARY) == 0;
-            *value = cap_exit2;
+            *fault = ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_ACTIVATE_SECONDARY) == 0;
+            *value = caps->cap_exit2;
             return true;
         }
         default: {
@@ -4939,6 +4992,7 @@ bool nvmx_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
 }
 
 bool nvmx_cr_allowed(struct vcpu *v, unsigned int cr, uint64_t value) {
+    const struct nvmx_caps *caps = nc();
     struct nvmx *n = v->nvmx;
     if (cr == 4 && (value & CR4_VMXE) != 0 && !nvmx_enabled) {
         return false;
@@ -4949,9 +5003,11 @@ bool nvmx_cr_allowed(struct vcpu *v, unsigned int cr, uint64_t value) {
     // VMX operation keeps CR0 and CR4 to the fixed bits (SDM 325462-093 Vol.
     // 3C, 26.8).
     if (cr == 0) {
-        return (value & cap_cr0_fixed0) == cap_cr0_fixed0 && (value & ~cap_cr0_fixed1) == 0;
+        return (value & caps->cap_cr0_fixed0) == caps->cap_cr0_fixed0
+            && (value & ~caps->cap_cr0_fixed1) == 0;
     }
-    return (value & cap_cr4_fixed0) == cap_cr4_fixed0 && (value & ~cap_cr4_fixed1) == 0;
+    return (value & caps->cap_cr4_fixed0) == caps->cap_cr4_fixed0
+        && (value & ~caps->cap_cr4_fixed1) == 0;
 }
 
 bool nvmx_ept_active(struct vcpu *v) {

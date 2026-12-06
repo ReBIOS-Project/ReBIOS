@@ -21,12 +21,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct cpu;
 struct vcpu;
 
 // Whether the guest gets VMX of its own.
 extern bool nvmx_enabled;
 
 void nvmx_init(void);
+// What the guest's VMX has on the processor, read on it.
+void nvmx_cpu_init(struct cpu *cpu);
 void nvmx_vcpu_init(struct vcpu *v);
 // The vCPU's nested state as at power-on, what it allocated kept.
 void nvmx_vcpu_power_on(struct vcpu *v);
