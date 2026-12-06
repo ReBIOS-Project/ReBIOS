@@ -81,6 +81,7 @@ struct cpu_tss {
 } __attribute__((packed));
 
 struct cpuid_caps;
+struct msr_caps;
 struct nsvm_caps;
 struct nvmx_caps;
 struct pmu_counters;
@@ -163,7 +164,8 @@ struct cpu {
     // Its own performance counters (virt/pmu.c), what its VMX or SVM has
     // (virt/vmx.c, virt/svm.c), its leaves and bits for the guest
     // (virt/cpuid.c), what the guest's VMX or SVM has on it (virt/nvmx.c,
-    // virt/nsvm.c), and what its local APIC has (virt/vlapic.c).
+    // virt/nsvm.c), what its local APIC has (virt/vlapic.c), and what it has
+    // of the guest's MSRs (virt/msr.c).
     struct pmu_counters *pmu;
     struct vmx_caps *vmx;
     struct svm_caps *svm;
@@ -171,6 +173,7 @@ struct cpu {
     struct nvmx_caps *nvmx;
     struct nsvm_caps *nsvm;
     struct vlapic_caps *vlapic;
+    struct msr_caps *msr;
     // Whether its vCPU waits rather than runs the guest: halted, or not
     // started.
     _Atomic(bool) idle;

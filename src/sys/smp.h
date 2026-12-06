@@ -40,6 +40,9 @@ void smp_start_aps(void);
 uintptr_t smp_trampoline_wake(void (*entry)(void *), uint8_t *stack, size_t size);
 // Starts the other processors again after the machine slept.
 void smp_restart_aps(void);
+// IA32_MISC_ENABLE's bits that the start-up code cleared on a processor other
+// than the boot processor, as its firmware set them when it first started.
+uint64_t smp_misc_enable_firmware(const struct cpu *cpu);
 
 // The processors found, the boot processor first, started or not.
 size_t smp_cpu_count(void);

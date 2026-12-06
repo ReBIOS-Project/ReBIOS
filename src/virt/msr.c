@@ -244,14 +244,10 @@
 // 2-3). The AP start-up code clears them on the other processors.
 #define MISC_ENABLE_COPIED (MISC_ENABLE_LIMIT_CPUID | MISC_ENABLE_XD_DISABLE)
 
+// Whether the processors' IA32_MISC_ENABLE has the bits, as Intel's has, and
+// what the boot processor's firmware set them to.
 static bool misc_enable_copied;
-// The firmware's settings of those bits, which the guest starts with, and
-// those the processor has. The cpuid_limit setting gives the guest the limit
-// even where the processor lacks it, and then the guest can neither see nor
-// clear it.
-static uint64_t misc_enable_firmware;
-static uint64_t misc_enable_supported;
-static bool mcg_ctl;
+static uint64_t misc_enable_bsp;
 
 // The hardware feedback interface's table, which the processor writes to at
 // the physical address a package's IA32_HW_FEEDBACK_PTR holds: the host
@@ -261,45 +257,71 @@ struct hfi_package {
     uint32_t id;
     uint64_t guest;
 };
-static bool hfi;
-static size_t hfi_pages;
-static uint64_t hfi_reserved;
-static unsigned int package_shift;
 static struct spinlock hfi_lock;
 static struct hfi_package *hfi_packages;
 static size_t hfi_package_count;
 
-// Intel PT where it cannot be the guest's: its output would go to host
-// addresses, and its tracing would go on through the hypervisor's own code.
-static bool pt_hidden;
-// MPX where its supervisor configuration would stay on in the hypervisor
-// (vmx.c).
-static bool mpx_hidden;
-// IA32_XSS, which exists where XSAVES does.
-static bool xss;
-static bool lbr_hidden;
-// IA32_PERF_GLOBAL_CTRL where exits clear it but cannot save the guest's
-// (vmx.c): the guest's is in the VMCS for entries to load, with the
-// processor's reserved bits, which a write in the hypervisor, undone at once,
-// checks.
-static bool perf_global_kept;
-static bool perf_capabilities;
-static bool pebs_hidden;
-static bool pstates_read_only;
-// Whether the processor has CPUID faulting, which the guest's CPUID exits then
-// carry out.
-static bool cpuid_faulting;
-// The guest's TSC moves only by an offset of the vCPU's (vmx.c, svm.c), as the
-// processor's is the hypervisor's clock: whether the processor has
-// IA32_TSC_ADJUST and the TSC-deadline timer, which the virtual local APIC
-// runs on the hypervisor's own.
-static bool tsc_adjust;
-static bool tsc_deadline;
-// The tables of the processor's model-specific MSRs, where it has any.
-static const struct msr_table_model *model;
-static const struct msr_table_family *family_msrs;
-// Physical address bits the processor lacks, for the guest's AMD addresses.
-static uint64_t address_reserved;
+// What a processor has of the MSRs the guest gets, read on it: each processor
+// reads its own, as a hybrid processor's cores may differ.
+struct msr_caps {
+    // The firmware's settings of IA32_MISC_ENABLE's bits that the processor's
+    // keep clear, which the guest starts with, and those the processor has.
+    // The cpuid_limit setting gives the guest the limit even where the
+    // processor lacks it, and then the guest can neither see nor clear it.
+    uint64_t misc_enable_firmware;
+    uint64_t misc_enable_supported;
+    bool mcg_ctl;
+    // The hardware feedback interface: its table's pages, the pointer's
+    // reserved bits, and the shift of an APIC ID to its package's.
+    bool hfi;
+    size_t hfi_pages;
+    uint64_t hfi_reserved;
+    unsigned int package_shift;
+    // Intel PT where it cannot be the guest's: its output would go to host
+    // addresses, and its tracing would go on through the hypervisor's own
+    // code.
+    bool pt_hidden;
+    // MPX where its supervisor configuration would stay on in the hypervisor
+    // (vmx.c).
+    bool mpx_hidden;
+    // IA32_XSS, which exists where XSAVES does.
+    bool xss;
+    bool lbr_hidden;
+    // IA32_PERF_GLOBAL_CTRL where exits clear it but cannot save the guest's
+    // (vmx.c): the guest's is in the VMCS for entries to load, with the
+    // processor's reserved bits, which a write in the hypervisor, undone at
+    // once, checks.
+    bool perf_global_kept;
+    bool perf_capabilities;
+    bool pebs_hidden;
+    bool pstates_read_only;
+    // Whether the processor has CPUID faulting, which the guest's CPUID exits
+    // then carry out.
+    bool cpuid_faulting;
+    // The guest's TSC moves only by an offset of the vCPU's (vmx.c, svm.c), as
+    // the processor's is the hypervisor's clock: whether the processor has
+    // IA32_TSC_ADJUST and the TSC-deadline timer, which the virtual local APIC
+    // runs on the hypervisor's own.
+    bool tsc_adjust;
+    bool tsc_deadline;
+    // The tables of the processor's model-specific MSRs, where it has any.
+    const struct msr_table_model *model;
+    const struct msr_table_family *family_msrs;
+    // Physical address bits the processor lacks, for the guest's AMD
+    // addresses.
+    uint64_t address_reserved;
+};
+
+// The processor's own.
+static const struct msr_caps *mc(void) {
+    return this_cpu()->msr;
+}
+
+// The boot processor's tables, whose MSRs reach the processor without exits
+// once msr_allowed_init() let them.
+static bool passed;
+static const struct msr_table_model *passed_model;
+static const struct msr_table_family *passed_family;
 
 void msr_misc_enable_clear(void) {
     // IA32_MISC_ENABLE is architectural on Intel's processors (SDM 325462-093
@@ -309,43 +331,43 @@ void msr_misc_enable_clear(void) {
         return;
     }
     uint64_t misc = rdmsr(MSR_IA32_MISC_ENABLE);
-    misc_enable_firmware = misc & MISC_ENABLE_COPIED;
-    if (misc_enable_firmware != 0) {
+    misc_enable_bsp = misc & MISC_ENABLE_COPIED;
+    if (misc_enable_bsp != 0) {
         wrmsr(MSR_IA32_MISC_ENABLE, misc & ~MISC_ENABLE_COPIED);
     }
     misc_enable_copied = true;
 }
 
-static void misc_enable_init(void) {
+static void misc_enable_init(struct msr_caps *c, const struct cpu *cpu) {
     if (!misc_enable_copied) {
         return;
     }
+    c->misc_enable_firmware = cpu->bsp ? misc_enable_bsp : smp_misc_enable_firmware(cpu);
     // The limit where leaves go past 2 and it can still be set; XD disable is
     // model-specific, known to exist only where the firmware set it.
     uint32_t max = cpuid(0, 0).eax;
     if (max > 2 && (max < 7 || (cpuid(7, 1).ebx & CPUID_7_1_EBX_CPUIDMAXVAL_LIM_RMV) == 0)) {
-        misc_enable_supported |= MISC_ENABLE_LIMIT_CPUID;
+        c->misc_enable_supported |= MISC_ENABLE_LIMIT_CPUID;
     }
-    misc_enable_supported |= misc_enable_firmware & MISC_ENABLE_XD_DISABLE;
-    virt_intercept_msr(MSR_IA32_MISC_ENABLE, true, true);
+    c->misc_enable_supported |= c->misc_enable_firmware & MISC_ENABLE_XD_DISABLE;
 }
 
-static void mcg_ctl_init(void) {
+static void mcg_ctl_init(struct msr_caps *c) {
     uint64_t cap;
     if (virt_vmx && rdmsr_safe(MSR_IA32_MCG_CAP, &cap) && (cap & MCG_CAP_CTL_P) != 0) {
-        mcg_ctl = true;
+        c->mcg_ctl = true;
         virt_intercept_msr(MSR_IA32_MCG_CTL, true, true);
     }
 }
 
-static void hfi_init(void) {
+static void hfi_init(struct msr_caps *c) {
     if (cpuid(0, 0).eax < 6 || (cpuid(6, 0).eax & CPUID_6_EAX_HW_FEEDBACK) == 0) {
         return;
     }
-    hfi = true;
-    hfi_pages = ((cpuid(6, 0).edx >> 8) & 0xf) + 1;
-    hfi_reserved = 0xffe | ~(((uint64_t)1 << cpu_physical_address_bits()) - 1);
-    package_shift = cpu_package_shift();
+    c->hfi = true;
+    c->hfi_pages = ((cpuid(6, 0).edx >> 8) & 0xf) + 1;
+    c->hfi_reserved = 0xffe | ~(((uint64_t)1 << cpu_physical_address_bits()) - 1);
+    c->package_shift = cpu_package_shift();
     virt_intercept_msr(MSR_IA32_HW_FEEDBACK_PTR, true, true);
     virt_intercept_msr(MSR_IA32_HW_FEEDBACK_CONFIG, false, true);
 }
@@ -357,12 +379,12 @@ static bool pt_msr(uint32_t msr) {
         || (msr >= MSR_IA32_RTIT_ADDR0_A && msr <= MSR_IA32_RTIT_ADDR3_B);
 }
 
-static void pt_init(void) {
+static void pt_init(struct msr_caps *c) {
     if (!virt_vmx || vmx_pt_passthrough() || cpuid(0, 0).eax < 7
      || (cpuid(7, 0).ebx & CPUID_7_EBX_PT) == 0) {
         return;
     }
-    pt_hidden = true;
+    c->pt_hidden = true;
     for (size_t msr = MSR_IA32_RTIT_OUTPUT_BASE; msr <= MSR_IA32_RTIT_ADDR3_B; msr++) {
         if (pt_msr(msr)) {
             virt_intercept_msr(msr, true, true);
@@ -370,20 +392,20 @@ static void pt_init(void) {
     }
 }
 
-static void mpx_init(void) {
+static void mpx_init(struct msr_caps *c) {
     if (!virt_vmx || vmx_mpx_passthrough() || cpuid(0, 0).eax < 7
      || (cpuid(7, 0).ebx & CPUID_7_EBX_MPX) == 0) {
         return;
     }
-    mpx_hidden = true;
+    c->mpx_hidden = true;
     virt_intercept_msr(MSR_IA32_BNDCFGS, true, true);
 }
 
-static void perf_capabilities_init(void) {
+static void perf_capabilities_init(struct msr_caps *c) {
     uint64_t capabilities;
-    perf_capabilities = (cpuid(1, 0).ecx & CPUID_1_ECX_PDCM) != 0
-                     && rdmsr_safe(MSR_IA32_PERF_CAPABILITIES, &capabilities);
-    if (perf_capabilities) {
+    c->perf_capabilities = (cpuid(1, 0).ecx & CPUID_1_ECX_PDCM) != 0
+                        && rdmsr_safe(MSR_IA32_PERF_CAPABILITIES, &capabilities);
+    if (c->perf_capabilities) {
         virt_intercept_msr(MSR_IA32_PERF_CAPABILITIES, true, false);
     }
 }
@@ -394,9 +416,9 @@ static const uint8_t pebs_format_4_models[] = {
     0x6a, 0x6c, 0x8f, 0xcf, 0x97, 0x9a, 0xb7, 0xba, 0xbf, 0xbe
 };
 
-static bool pebs_ept_friendly(void) {
+static bool pebs_ept_friendly(const struct msr_caps *c) {
     uint64_t capabilities;
-    if (perf_capabilities && rdmsr_safe(MSR_IA32_PERF_CAPABILITIES, &capabilities)
+    if (c->perf_capabilities && rdmsr_safe(MSR_IA32_PERF_CAPABILITIES, &capabilities)
      && PERF_CAPABILITIES_PEBS_FORMAT(capabilities) >= 5) {
         return true;
     }
@@ -409,35 +431,34 @@ static bool pebs_ept_friendly(void) {
     return false;
 }
 
-static void pebs_init(void) {
+static void pebs_init(struct msr_caps *c) {
     uint64_t misc;
     if ((cpuid(1, 0).edx & CPUID_1_EDX_DS) == 0 || !rdmsr_safe(MSR_IA32_MISC_ENABLE, &misc)
      || (misc & MISC_ENABLE_PEBS_UNAVAILABLE) != 0) {
         return;
     }
-    if (!pebs_ept_friendly() || !vmx_perf_global_switched()) {
-        pebs_hidden = true;
+    if (!pebs_ept_friendly(c) || !vmx_perf_global_switched()) {
+        c->pebs_hidden = true;
         virt_intercept_msr(MSR_IA32_PEBS_ENABLE, true, true);
     }
 }
 
 // The supervisor state components XSAVES and XRSTORS handle: only those the
 // guest gets, as XRSTORS would load PT's IA32_RTIT_CTL, for one.
-static void xss_init(void) {
+static void xss_init(struct msr_caps *c) {
     if (cpuid(0, 0).eax >= 0xd && (cpuid(0xd, 1).eax & CPUID_D_1_EAX_XSAVES) != 0) {
-        xss = true;
+        c->xss = true;
         virt_intercept_msr(MSR_IA32_XSS, false, true);
     }
 }
 
-static void tsc_init(void) {
-    virt_intercept_msr(MSR_IA32_TSC, true, true);
+static void tsc_init(struct msr_caps *c) {
     if (cpuid(0, 0).eax >= 7 && (cpuid(7, 0).ebx & CPUID_7_EBX_TSC_ADJUST) != 0) {
-        tsc_adjust = true;
+        c->tsc_adjust = true;
         virt_intercept_msr(MSR_IA32_TSC_ADJUST, true, true);
     }
-    tsc_deadline = (cpuid(1, 0).ecx & CPUID_1_ECX_TSC_DEADLINE) != 0;
-    if (tsc_deadline) {
+    c->tsc_deadline = (cpuid(1, 0).ecx & CPUID_1_ECX_TSC_DEADLINE) != 0;
+    if (c->tsc_deadline) {
         virt_intercept_msr(MSR_IA32_TSC_DEADLINE, true, true);
     }
 }
@@ -450,35 +471,15 @@ static void tsc_offset_set(struct vcpu *v, uint64_t offset) {
 }
 
 void msr_init(void) {
-    misc_enable_init();
-    tsc_init();
-    mcg_ctl_init();
-    hfi_init();
-    pt_init();
-    mpx_init();
-    xss_init();
+    if (misc_enable_copied) {
+        virt_intercept_msr(MSR_IA32_MISC_ENABLE, true, true);
+    }
+    virt_intercept_msr(MSR_IA32_TSC, true, true);
     if (virt_vmx) {
         virt_intercept_msr(MSR_IA32_BIOS_UPDT_TRIG, false, true);
     } else {
         virt_intercept_msr(MSR_AMD_PATCH_LOADER, false, true);
-        if (svm_caps()->erratum_383) {
-            virt_intercept_msr(MSR_DC_CFG, false, true);
-        }
         virt_intercept_msr(MSR_AMD_HWCR, true, true);
-        uint32_t family = x86_cpu_signature().family;
-        if (family == 0x15 || family == 0x16) {
-            pstates_read_only = true;
-            for (size_t msr = MSR_AMD_PSTATE_DEF0; msr <= MSR_AMD_PSTATE_DEF7; msr++) {
-                virt_intercept_msr(msr, false, true);
-            }
-        }
-        if (!svm_caps()->lbr_virtualisation) {
-            lbr_hidden = true;
-            virt_intercept_msr(MSR_IA32_DEBUGCTL, false, true);
-            for (size_t msr = MSR_LAST_BRANCH_FROM_IP; msr <= MSR_LAST_INT_TO_IP; msr++) {
-                virt_intercept_msr(msr, true, true);
-            }
-        }
         virt_intercept_msr(MSR_AMD_NB_CFG, true, true);
         virt_intercept_msr(MSR_AMD_L3_QOS_EXT_CFG, false, true);
         virt_intercept_msr(MSR_AMD_NODE_ID, false, true);
@@ -491,8 +492,6 @@ void msr_init(void) {
         for (size_t msr = MSR_AMD_CPUID_7_FEATURES; msr <= MSR_AMD_CPUID_EXT_FEATURES; msr++) {
             virt_intercept_msr(msr, true, true);
         }
-        address_reserved = ~(((uint64_t)1 << cpu_physical_address_bits()) - 1)
-                         & (((uint64_t)1 << 52) - 1);
         virt_intercept_msr(MSR_AMD_SYSCFG, true, true);
         for (size_t msr = MSR_AMD_IORR_BASE0; msr <= MSR_AMD_IORR_MASK1; msr++) {
             virt_intercept_msr(msr, true, true);
@@ -507,30 +506,86 @@ void msr_init(void) {
         virt_intercept_msr(MSR_AMD_SMM_KEY, true, true);
     }
     if (virt_vmx) {
-        perf_capabilities_init();
-        pebs_init();
-    }
-    if (virt_vmx && vmx_perf_global_switched() && !vmx_perf_global_saved()) {
-        perf_global_kept = true;
-        virt_intercept_msr(MSR_IA32_PERF_GLOBAL_CTRL, true, true);
-    }
-    if (virt_vmx) {
         virt_intercept_msr(MSR_IA32_FEATURE_CONTROL, true, true);
         virt_intercept_msr(MSR_IA32_CORE_CAPABILITIES, true, false);
         virt_intercept_msr(MSR_IA32_ARCH_CAPABILITIES, true, false);
         virt_intercept_msr(MSR_PLATFORM_INFO, true, false);
-        uint64_t info;
-        cpuid_faulting = rdmsr_safe(MSR_PLATFORM_INFO, &info)
-                      && (info & PLATFORM_INFO_CPUID_FAULT) != 0;
-        if (cpuid_faulting) {
-            virt_intercept_msr(MSR_FEATURE_ENABLES, true, true);
-        }
-    } else if (cpuid(0x80000000, 0).eax >= 0x80000021) {
-        cpuid_faulting = (cpuid(0x80000021, 0).eax & CPUID_80000021_EAX_CPUID_USER_DIS) != 0;
     }
 }
 
+static bool allowed_by(const struct msr_caps *c, uint32_t msr);
+static void unallowed_intercepted(const struct msr_caps *c);
+
+// What the processor has, with the intercepts its MSRs need on top of the
+// other processors'.
+static void caps_read(struct msr_caps *c, const struct cpu *cpu) {
+    misc_enable_init(c, cpu);
+    tsc_init(c);
+    mcg_ctl_init(c);
+    hfi_init(c);
+    pt_init(c);
+    mpx_init(c);
+    xss_init(c);
+    struct x86_cpu_signature s = x86_cpu_signature();
+    if (virt_vmx) {
+        perf_capabilities_init(c);
+        pebs_init(c);
+        if (vmx_perf_global_switched() && !vmx_perf_global_saved()) {
+            c->perf_global_kept = true;
+            virt_intercept_msr(MSR_IA32_PERF_GLOBAL_CTRL, true, true);
+        }
+        uint64_t info;
+        c->cpuid_faulting = rdmsr_safe(MSR_PLATFORM_INFO, &info)
+                         && (info & PLATFORM_INFO_CPUID_FAULT) != 0;
+        if (c->cpuid_faulting) {
+            virt_intercept_msr(MSR_FEATURE_ENABLES, true, true);
+        }
+        for (size_t i = 0; i < msr_table_intel_model_count; i++) {
+            if (msr_table_intel_models[i].family == s.family
+             && msr_table_intel_models[i].model == s.model) {
+                c->model = &msr_table_intel_models[i];
+            }
+        }
+    } else {
+        if (svm_caps()->erratum_383) {
+            virt_intercept_msr(MSR_DC_CFG, false, true);
+        }
+        if (s.family == 0x15 || s.family == 0x16) {
+            c->pstates_read_only = true;
+            for (size_t msr = MSR_AMD_PSTATE_DEF0; msr <= MSR_AMD_PSTATE_DEF7; msr++) {
+                virt_intercept_msr(msr, false, true);
+            }
+        }
+        if (!svm_caps()->lbr_virtualisation) {
+            c->lbr_hidden = true;
+            virt_intercept_msr(MSR_IA32_DEBUGCTL, false, true);
+            for (size_t msr = MSR_LAST_BRANCH_FROM_IP; msr <= MSR_LAST_INT_TO_IP; msr++) {
+                virt_intercept_msr(msr, true, true);
+            }
+        }
+        c->address_reserved = ~(((uint64_t)1 << cpu_physical_address_bits()) - 1)
+                            & (((uint64_t)1 << 52) - 1);
+        if (cpuid(0x80000000, 0).eax >= 0x80000021) {
+            uint32_t eax = cpuid(0x80000021, 0).eax;
+            c->cpuid_faulting = (eax & CPUID_80000021_EAX_CPUID_USER_DIS) != 0;
+        }
+        for (size_t i = 0; i < msr_table_amd_family_count; i++) {
+            if (msr_table_amd_families[i].family == s.family) {
+                c->family_msrs = &msr_table_amd_families[i];
+            }
+        }
+    }
+    unallowed_intercepted(c);
+}
+
 void msr_cpu_init(void) {
+    struct cpu *cpu = this_cpu();
+    if (cpu->msr == NULL) {
+        struct msr_caps *c = kmalloc(sizeof(struct msr_caps));
+        *c = (struct msr_caps){ 0 };
+        caps_read(c, cpu);
+        cpu->msr = c;
+    }
     uint32_t family = x86_cpu_signature().family;
     uint64_t hwcr;
     if (!virt_vmx && (family == 0x17 || family == 0x19 || family == 0x1a)
@@ -548,10 +603,11 @@ static bool in_ranges(const struct msr_table_range *ranges, size_t count, uint32
     return false;
 }
 
-bool msr_allowed(uint32_t msr) {
+static bool allowed_by(const struct msr_caps *c, uint32_t msr) {
     if (!virt_vmx) {
+        const struct msr_table_family *f = c->family_msrs;
         return in_ranges(msr_table_amd_architectural, msr_table_amd_architectural_count, msr)
-            || (family_msrs != NULL && in_ranges(family_msrs->ranges, family_msrs->count, msr));
+            || (f != NULL && in_ranges(f->ranges, f->count, msr));
     }
     bool architectural = in_ranges(
         msr_table_intel_architectural, msr_table_intel_architectural_count, msr
@@ -559,13 +615,17 @@ bool msr_allowed(uint32_t msr) {
     if (architectural) {
         return true;
     }
-    for (size_t i = 0; model != NULL && i < model->count; i++) {
-        bool in_table = in_ranges(model->tables[i]->ranges, model->tables[i]->count, msr);
+    for (size_t i = 0; c->model != NULL && i < c->model->count; i++) {
+        bool in_table = in_ranges(c->model->tables[i]->ranges, c->model->tables[i]->count, msr);
         if (in_table) {
             return true;
         }
     }
     return false;
+}
+
+bool msr_allowed(uint32_t msr) {
+    return allowed_by(mc(), msr);
 }
 
 static void pass_ranges(const struct msr_table_range *ranges, size_t count) {
@@ -577,35 +637,57 @@ static void pass_ranges(const struct msr_table_range *ranges, size_t count) {
 }
 
 void msr_allowed_init(void) {
-    struct x86_cpu_signature s = x86_cpu_signature();
+    const struct msr_caps *caps = mc();
+    passed_model = caps->model;
+    passed_family = caps->family_msrs;
+    passed = true;
     if (!virt_vmx) {
-        for (size_t i = 0; i < msr_table_amd_family_count; i++) {
-            if (msr_table_amd_families[i].family == s.family) {
-                family_msrs = &msr_table_amd_families[i];
-            }
-        }
         pass_ranges(msr_table_amd_architectural, msr_table_amd_architectural_count);
-        if (family_msrs != NULL) {
-            pass_ranges(family_msrs->ranges, family_msrs->count);
+        if (passed_family != NULL) {
+            pass_ranges(passed_family->ranges, passed_family->count);
         }
         return;
     }
-    for (size_t i = 0; i < msr_table_intel_model_count; i++) {
-        if (msr_table_intel_models[i].family == s.family
-         && msr_table_intel_models[i].model == s.model) {
-            model = &msr_table_intel_models[i];
+    pass_ranges(msr_table_intel_architectural, msr_table_intel_architectural_count);
+    for (size_t i = 0; passed_model != NULL && i < passed_model->count; i++) {
+        pass_ranges(passed_model->tables[i]->ranges, passed_model->tables[i]->count);
+    }
+}
+
+static void unallowed_ranges_intercepted(
+    const struct msr_caps *c,
+    const struct msr_table_range *ranges,
+    size_t count
+) {
+    for (size_t i = 0; i < count; i++) {
+        for (size_t msr = ranges[i].first; msr <= ranges[i].last; msr++) {
+            if (!allowed_by(c, (uint32_t)msr)) {
+                virt_intercept_msr((uint32_t)msr, true, true);
+            }
         }
     }
-    pass_ranges(msr_table_intel_architectural, msr_table_intel_architectural_count);
-    for (size_t i = 0; model != NULL && i < model->count; i++) {
-        pass_ranges(model->tables[i]->ranges, model->tables[i]->count);
+}
+
+// The MSRs of the boot processor's tables, which reach the processor without
+// exits, but for those of them that this processor does not have, whose
+// accesses exit for the #GP its own would raise.
+static void unallowed_intercepted(const struct msr_caps *c) {
+    if (!passed || (c->model == passed_model && c->family_msrs == passed_family)) {
+        return;
+    }
+    if (passed_family != NULL) {
+        unallowed_ranges_intercepted(c, passed_family->ranges, passed_family->count);
+    }
+    for (size_t i = 0; passed_model != NULL && i < passed_model->count; i++) {
+        const struct msr_table_ranges *t = passed_model->tables[i];
+        unallowed_ranges_intercepted(c, t->ranges, t->count);
     }
 }
 
 // The guest's IA32_HW_FEEDBACK_PTR for the processor's package, made if
 // create. Needs hfi_lock.
 static struct hfi_package *hfi_package(bool create) {
-    uint32_t id = this_cpu()->apic_id >> package_shift;
+    uint32_t id = this_cpu()->apic_id >> mc()->package_shift;
     for (size_t i = 0; i < hfi_package_count; i++) {
         if (hfi_packages[i].id == id) {
             return &hfi_packages[i];
@@ -624,10 +706,11 @@ static struct hfi_package *hfi_package(bool create) {
 // The pointer the processor gets: the host address of the guest's table, or
 // none where the guest's RAM does not hold it.
 static uint64_t hfi_host_pointer(uint64_t value) {
+    const struct msr_caps *caps = mc();
     uintptr_t gpa = value & ~(uint64_t)HW_FEEDBACK_PTR_VALID;
     uintptr_t hpa;
-    if ((value & HW_FEEDBACK_PTR_VALID) == 0 || !layout_ram(gpa, hfi_pages * PAGE_SIZE)
-     || !layout_contiguous(gpa, hfi_pages, &hpa)) {
+    if ((value & HW_FEEDBACK_PTR_VALID) == 0 || !layout_ram(gpa, caps->hfi_pages * PAGE_SIZE)
+     || !layout_contiguous(gpa, caps->hfi_pages, &hpa)) {
         return 0;
     }
     return hpa | HW_FEEDBACK_PTR_VALID;
@@ -696,7 +779,8 @@ void msr_amd_counters_mode(struct vcpu *v) {
 }
 
 void msr_vcpu_init(struct vcpu *v) {
-    v->misc_enable = misc_enable_firmware;
+    const struct msr_caps *caps = mc();
+    v->misc_enable = caps->misc_enable_firmware;
     if (core_handoff->config.cpuid_limit != 0) {
         v->misc_enable |= MISC_ENABLE_LIMIT_CPUID;
     }
@@ -705,13 +789,13 @@ void msr_vcpu_init(struct vcpu *v) {
     uint64_t moved = sleep_tsc_moved();
     v->tsc_offset = 0 - moved;
     v->tsc_adjust = 0;
-    if (tsc_adjust) {
+    if (caps->tsc_adjust) {
         rdmsr_safe(MSR_IA32_TSC_ADJUST, &v->tsc_adjust);
         v->tsc_adjust -= moved;
     }
     v->cpuid_faulting = false;
     v->mcg_ctl = 0;
-    if (mcg_ctl) {
+    if (caps->mcg_ctl) {
         rdmsr_safe(MSR_IA32_MCG_CTL, &v->mcg_ctl);
     }
     if (!virt_vmx) {
@@ -764,6 +848,7 @@ static bool amd_memory_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool
 }
 
 static bool amd_memory_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
+    const struct msr_caps *caps = mc();
     *fault = false;
     if (msr == MSR_AMD_SYSCFG) {
         *fault = ((value ^ v->amd_syscfg) & ~(uint64_t)SYSCFG_GUEST) != 0;
@@ -774,13 +859,13 @@ static bool amd_memory_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool 
         bool base = (msr - MSR_AMD_IORR_BASE0) % 2 == 0;
         uint64_t defined = ((((uint64_t)1 << 52) - 1) & ~(uint64_t)0xfff)
                          | (base ? IORR_BASE_RD_WR : IORR_MASK_VALID);
-        *fault = (value & address_reserved) != 0;
+        *fault = (value & caps->address_reserved) != 0;
         if (!*fault) {
             v->amd_iorr[msr - MSR_AMD_IORR_BASE0] = value & defined;
         }
     } else if (msr == MSR_AMD_TOP_MEM || msr == MSR_AMD_TOP_MEM2) {
         uintptr_t top = value & (((uint64_t)1 << 52) - 1) & ~(TOP_MEM_UNIT - 1);
-        *fault = (value & address_reserved) != 0;
+        *fault = (value & caps->address_reserved) != 0;
         if (!*fault && msr == MSR_AMD_TOP_MEM) {
             v->amd_top_mem = top;
         } else if (!*fault) {
@@ -800,12 +885,13 @@ static bool amd_memory_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool 
 }
 
 static bool lbr_msr(uint32_t msr) {
-    return lbr_hidden && msr >= MSR_LAST_BRANCH_FROM_IP && msr <= MSR_LAST_INT_TO_IP;
+    return mc()->lbr_hidden && msr >= MSR_LAST_BRANCH_FROM_IP && msr <= MSR_LAST_INT_TO_IP;
 }
 
 bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
-    if ((pt_hidden && pt_msr(msr)) || (mpx_hidden && msr == MSR_IA32_BNDCFGS) || lbr_msr(msr)
-     || (pebs_hidden && msr == MSR_IA32_PEBS_ENABLE)) {
+    const struct msr_caps *caps = mc();
+    if ((caps->pt_hidden && pt_msr(msr)) || (caps->mpx_hidden && msr == MSR_IA32_BNDCFGS)
+     || lbr_msr(msr) || (caps->pebs_hidden && msr == MSR_IA32_PEBS_ENABLE)) {
         *fault = true;
         return true;
     }
@@ -833,14 +919,14 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
             return true;
         }
         case MSR_IA32_TSC_ADJUST: {
-            if (!tsc_adjust) {
+            if (!caps->tsc_adjust) {
                 return false;
             }
             *value = v->tsc_adjust;
             return true;
         }
         case MSR_IA32_TSC_DEADLINE: {
-            if (!tsc_deadline) {
+            if (!caps->tsc_deadline) {
                 return false;
             }
             *value = vlapic_tsc_deadline(v);
@@ -875,11 +961,11 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
             // every Intel processor, unchecked in intel_pstate's
             // core_get_max_pstate_physical().
             *fault = !rdmsr_safe(msr, value);
-            *value &= PLATFORM_INFO_KNOWN | (cpuid_faulting ? PLATFORM_INFO_CPUID_FAULT : 0);
+            *value &= PLATFORM_INFO_KNOWN | (caps->cpuid_faulting ? PLATFORM_INFO_CPUID_FAULT : 0);
             return true;
         }
         case MSR_FEATURE_ENABLES: {
-            if (!virt_vmx || !cpuid_faulting) {
+            if (!virt_vmx || !caps->cpuid_faulting) {
                 return false;
             }
             *fault = false;
@@ -892,19 +978,20 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
                 return false;
             }
             *fault = !rdmsr_safe(msr, value);
-            *value = (*value & ~MISC_ENABLE_COPIED) | (v->misc_enable & misc_enable_supported)
-                   | (pebs_hidden ? MISC_ENABLE_PEBS_UNAVAILABLE : 0);
+            *value = (*value & ~MISC_ENABLE_COPIED)
+                   | (v->misc_enable & caps->misc_enable_supported)
+                   | (caps->pebs_hidden ? MISC_ENABLE_PEBS_UNAVAILABLE : 0);
             return true;
         }
         case MSR_IA32_MCG_CTL: {
-            if (!mcg_ctl) {
+            if (!caps->mcg_ctl) {
                 return false;
             }
             *value = v->mcg_ctl;
             return true;
         }
         case MSR_IA32_PERF_CAPABILITIES: {
-            if (!perf_capabilities) {
+            if (!caps->perf_capabilities) {
                 return false;
             }
             *fault = !rdmsr_safe(msr, value);
@@ -912,10 +999,10 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
             if (!msr_allowed(MSR_PERF_METRICS)) {
                 *value &= ~PERF_CAPABILITIES_PERF_METRICS;
             }
-            if (pt_hidden) {
+            if (caps->pt_hidden) {
                 *value &= ~PERF_CAPABILITIES_PEBS_OUTPUT_PT;
             }
-            if (pebs_hidden) {
+            if (caps->pebs_hidden) {
                 *value &= ~PERF_CAPABILITIES_PEBS;
             }
             return true;
@@ -930,7 +1017,7 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
             return true;
         }
         case MSR_IA32_PERF_GLOBAL_CTRL: {
-            if (!perf_global_kept) {
+            if (!caps->perf_global_kept) {
                 return false;
             }
             *fault = false;
@@ -945,7 +1032,7 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
             return true;
         }
         case MSR_IA32_HW_FEEDBACK_PTR: {
-            if (!hfi) {
+            if (!caps->hfi) {
                 return false;
             }
             *fault = !rdmsr_safe(msr, value);
@@ -964,9 +1051,10 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
 }
 
 bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
-    if ((pt_hidden && pt_msr(msr)) || (mpx_hidden && msr == MSR_IA32_BNDCFGS)
-     || lbr_msr(msr) || (pebs_hidden && msr == MSR_IA32_PEBS_ENABLE)
-     || (pstates_read_only && msr >= MSR_AMD_PSTATE_DEF0 && msr <= MSR_AMD_PSTATE_DEF7)) {
+    const struct msr_caps *caps = mc();
+    if ((caps->pt_hidden && pt_msr(msr)) || (caps->mpx_hidden && msr == MSR_IA32_BNDCFGS)
+     || lbr_msr(msr) || (caps->pebs_hidden && msr == MSR_IA32_PEBS_ENABLE)
+     || (caps->pstates_read_only && msr >= MSR_AMD_PSTATE_DEF0 && msr <= MSR_AMD_PSTATE_DEF7)) {
         *fault = true;
         return true;
     }
@@ -1010,7 +1098,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_IA32_TSC_ADJUST: {
-            if (!tsc_adjust) {
+            if (!caps->tsc_adjust) {
                 return false;
             }
             tsc_offset_set(v, v->tsc_offset + value - v->tsc_adjust);
@@ -1018,7 +1106,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_IA32_TSC_DEADLINE: {
-            if (!tsc_deadline) {
+            if (!caps->tsc_deadline) {
                 return false;
             }
             vlapic_tsc_deadline_set(v, value);
@@ -1032,7 +1120,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_FEATURE_ENABLES: {
-            if (!virt_vmx || !cpuid_faulting) {
+            if (!virt_vmx || !caps->cpuid_faulting) {
                 return false;
             }
             *fault = (value & ~FEATURE_ENABLES_CPUID_FAULT) != 0;
@@ -1047,17 +1135,18 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
                 return false;
             }
             // Bits the processor lacks are reserved.
-            uint64_t kept = MISC_ENABLE_COPIED | (pebs_hidden ? MISC_ENABLE_PEBS_UNAVAILABLE : 0);
-            *fault = (value & MISC_ENABLE_COPIED & ~misc_enable_supported) != 0
+            uint64_t kept = MISC_ENABLE_COPIED
+                          | (caps->pebs_hidden ? MISC_ENABLE_PEBS_UNAVAILABLE : 0);
+            *fault = (value & MISC_ENABLE_COPIED & ~caps->misc_enable_supported) != 0
                   || !wrmsr_safe(msr, value & ~kept);
             if (!*fault) {
                 v->misc_enable = (value & MISC_ENABLE_COPIED)
-                               | (v->misc_enable & ~misc_enable_supported);
+                               | (v->misc_enable & ~caps->misc_enable_supported);
             }
             return true;
         }
         case MSR_IA32_MCG_CTL: {
-            if (!mcg_ctl) {
+            if (!caps->mcg_ctl) {
                 return false;
             }
             *fault = !wrmsr_safe(msr, value != 0 ? ~(uint64_t)0 : 0);
@@ -1067,10 +1156,10 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_IA32_HW_FEEDBACK_PTR: {
-            if (!hfi) {
+            if (!caps->hfi) {
                 return false;
             }
-            if ((value & hfi_reserved) != 0) {
+            if ((value & caps->hfi_reserved) != 0) {
                 *fault = true;
                 return true;
             }
@@ -1105,7 +1194,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             }
             uint64_t hardware;
             uint64_t fixed = ~(uint64_t)(HWCR_GUEST | HWCR_SMM_LOCK)
-                           & ~(cpuid_faulting ? HWCR_CPUID_USER_DIS : 0);
+                           & ~(caps->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0);
             *fault = !rdmsr_safe(msr, &hardware) || ((value ^ hardware) & fixed) != 0
                   || !wrmsr_safe(msr, (hardware & ~(uint64_t)HWCR_GUEST) | (value & HWCR_GUEST));
             if (!*fault) {
@@ -1124,7 +1213,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_IA32_PERF_GLOBAL_CTRL: {
-            if (!perf_global_kept) {
+            if (!caps->perf_global_kept) {
                 return false;
             }
             *fault = !wrmsr_safe(msr, value);
@@ -1135,7 +1224,7 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_IA32_DEBUGCTL: {
-            if (!lbr_hidden) {
+            if (!caps->lbr_hidden) {
                 return false;
             }
             *fault = (value & DEBUGCTL_LBR) != 0 || !wrmsr_safe(msr, value);
@@ -1166,14 +1255,14 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return true;
         }
         case MSR_IA32_XSS: {
-            if (!xss) {
+            if (!caps->xss) {
                 return false;
             }
             *fault = (value & ~cpuid_xss_allowed()) != 0 || !wrmsr_safe(msr, value);
             return true;
         }
         case MSR_IA32_HW_FEEDBACK_CONFIG: {
-            if (!hfi) {
+            if (!caps->hfi) {
                 return false;
             }
             // Not without a table the processor can write to, which the

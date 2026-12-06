@@ -33,6 +33,7 @@
 
 // struct ap_boot_entry in smp.c.
 .set ENTRY_APIC_ID, 0
+.set ENTRY_MISC_ENABLE, 4
 .set ENTRY_CPU, 8
 .set ENTRY_SIZE, 16
 
@@ -81,26 +82,30 @@ ap_boot_pm32:
     movl %eax, %ss
     // Intel's firmware may limit CPUID's leaves, which the APIC ID lookup
     // reads, or disable the XD bit, which EFER.NXE needs: IA32_MISC_ENABLE
-    // bits 22 and 34, which the hypervisor keeps clear (virt/msr.c).
+    // bits 22 and 34, which the hypervisor keeps clear (virt/msr.c). What the
+    // firmware set waits in ESP, bit 34 as bit 2, for the processor's table
+    // entry, as nothing takes the stack before the processor's is found.
+    xorl %esp, %esp
     xorl %eax, %eax
     cpuid
     cmpl $0x756e6547, %ebx
-    jne .Lap_boot_pm32_2
+    jne .Lap_boot_pm32_1
     cmpl $0x49656e69, %edx
-    jne .Lap_boot_pm32_2
+    jne .Lap_boot_pm32_1
     cmpl $0x6c65746e, %ecx
-    jne .Lap_boot_pm32_2
+    jne .Lap_boot_pm32_1
     movl $0x1a0, %ecx
     rdmsr
-    testl $(1 << 22), %eax
-    jnz .Lap_boot_pm32_1
-    testl $(1 << 2), %edx
-    jz .Lap_boot_pm32_2
-.Lap_boot_pm32_1:
+    movl %eax, %esp
+    andl $(1 << 22), %esp
+    movl %edx, %ebx
+    andl $(1 << 2), %ebx
+    orl %ebx, %esp
+    jz .Lap_boot_pm32_1
     andl $~(1 << 22), %eax
     andl $~(1 << 2), %edx
     wrmsr
-.Lap_boot_pm32_2:
+.Lap_boot_pm32_1:
     movl PARAMS + PARAM_CR4(%ebp), %eax
     movl %eax, %cr4
     movl PARAMS + PARAM_CR3(%ebp), %eax
@@ -149,6 +154,7 @@ ap_boot_lm64:
     decl %ecx
     jmp .Lap_boot_lm64_3
 .Lap_boot_lm64_4:
+    movl %esp, ENTRY_MISC_ENABLE(%rdi)
     movq ENTRY_CPU(%rdi), %rdi
     movq %rdi, %rsp
     addq PARAMS + PARAM_STACK_OFFSET(%rbp), %rsp

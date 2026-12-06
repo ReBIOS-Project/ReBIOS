@@ -82,9 +82,15 @@ _Static_assert(
 
 struct ap_boot_entry {
     uint32_t apic_id;
-    uint32_t reserved;
+    // IA32_MISC_ENABLE's bits that the start-up code clears, as the firmware
+    // set them, bit 34 as bit 2.
+    uint32_t misc_enable;
     uint64_t cpu;
 };
+_Static_assert(
+    offsetof(struct ap_boot_entry, misc_enable) == 4,
+    "The ENTRY_MISC_ENABLE of ap_boot.S, 4, is out of date."
+);
 _Static_assert(
     sizeof(struct ap_boot_entry) == 16, "The ENTRY_SIZE of ap_boot.S, 16, is out of date."
 );
@@ -100,6 +106,12 @@ static struct ap_boot_entry *ap_table;
 
 size_t smp_cpu_count(void) {
     return cpu_count;
+}
+
+uint64_t smp_misc_enable_firmware(const struct cpu *cpu) {
+    uint32_t bits = ap_table[cpu->index - 1].misc_enable;
+    return (bits & MISC_ENABLE_LIMIT_CPUID)
+         | (uint64_t)(bits & (uint32_t)(MISC_ENABLE_XD_DISABLE >> 32)) << 32;
 }
 
 struct cpu *smp_cpu(size_t index) {

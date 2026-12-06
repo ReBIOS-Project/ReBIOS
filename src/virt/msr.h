@@ -26,7 +26,7 @@ struct vcpu;
 // Clears the CPUID limit and the XD disable Intel's firmware may have set in
 // the boot processor's IA32_MISC_ENABLE, before anything reads CPUID's leaves
 // past 2, as Linux 7.3's intel_unlock_cpuid_leafs() does; the AP start-up code
-// clears them on the other processors.
+// clears them on the other processors. Each keeps what its firmware set.
 void msr_misc_enable_clear(void);
 
 // The guest gets copies of the MSRs, or of their bits, that would change the
@@ -34,8 +34,9 @@ void msr_misc_enable_clear(void);
 // and msr_misc_enable_clear().
 void msr_init(void);
 void msr_vcpu_init(struct vcpu *v);
-// Sets each processor up as it starts for the MSRs the guest gets: on AMD's
-// Zen, the TSC held at P0's current frequency.
+// Reads what each processor has of the MSRs the guest gets as it first starts,
+// with the intercepts it needs, and sets it up as it starts: on AMD's Zen, the
+// TSC held at P0's current frequency.
 void msr_cpu_init(void);
 
 // Whether msr is one the guest has a copy of; fault is set if the access
@@ -51,8 +52,9 @@ void msr_amd_counters_mode(struct vcpu *v);
 // Whether the guest's accesses to an MSR no module handles reach the
 // processor: for MSRs the hypervisor knows, of the processor's model, as safe
 // to give the guest; the others raise #GP as on a processor without them. The
-// init lets those reach it without exits, once the modules have chosen theirs
-// (after nvmx_init()).
+// init lets the boot processor's reach it without exits, once the modules have
+// chosen theirs (after nvmx_init()), but for those that the processors started
+// after it lack.
 bool msr_allowed(uint32_t msr);
 void msr_allowed_init(void);
 
