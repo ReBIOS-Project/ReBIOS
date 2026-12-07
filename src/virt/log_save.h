@@ -23,4 +23,7 @@
 // the guest starts.
 void log_save_start(void);
 
+// The save that is due, if one is, on a processor whose vCPU is idle.
+void log_save_run(void);
+
 #endif

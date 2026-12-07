@@ -41,6 +41,7 @@
 #include <virt/gpt.h>
 #include <virt/hv_timer.h>
 #include <virt/insn.h>
+#include <virt/log_save.h>
 #include <virt/mmio.h>
 #include <virt/msr.h>
 #include <virt/mtrr.h>
@@ -465,9 +466,33 @@ static struct cpu *idle_elsewhere(void) {
     return NULL;
 }
 
+// Wakes another processor whose vCPU is idle, if any, for work that it may
+// take: whether there is one. The work is there before the processor is seen
+// asleep, which looks for it after it says so.
+static bool hand_off(void) {
+    struct cpu *other = idle_elsewhere();
+    if (other == NULL) {
+        return false;
+    }
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&other->asleep, memory_order_seq_cst)) {
+        vcpu_wake(other);
+    }
+    return true;
+}
+
+void vcpu_wake_idle(void) {
+    hand_off();
+}
+
 // The threads' turn, in an interrupt window: the TSC ticks of the work that
 // shares the processor with the guest, for the watchdog.
 static uint64_t threads_turn(struct vcpu *v, bool waiting) {
+    // A save of the log, a write of the firmware's flash that cannot be cut
+    // short, waits for a processor whose vCPU is idle (virt/log_save.c).
+    if (waiting) {
+        log_save_run();
+    }
     struct cpu *cpu = v->cpu;
     bool aml = acpi_working();
     bool usb = usb_working();
@@ -502,18 +527,9 @@ static uint64_t threads_turn(struct vcpu *v, bool waiting) {
     bool aml_here = aml && !aml_asked;
     bool aml_away = aml_here && !acpi_bsp_bound();
     bool usb_here = usb && !usb_asked;
-    if (!waiting && (aml_away || usb_here)) {
-        struct cpu *other = idle_elsewhere();
-        if (other != NULL) {
-            aml_here = aml_here && !aml_away;
-            usb_here = false;
-            // The work is there before the processor is seen asleep, which
-            // looks for it after it says so.
-            atomic_thread_fence(memory_order_seq_cst);
-            if (atomic_load_explicit(&other->asleep, memory_order_seq_cst)) {
-                vcpu_wake(other);
-            }
-        }
+    if (!waiting && (aml_away || usb_here) && hand_off()) {
+        aml_here = aml_here && !aml_away;
+        usb_here = false;
     }
     uint64_t start = rdtsc();
     bool rest = shared && !cpu_slice_over();

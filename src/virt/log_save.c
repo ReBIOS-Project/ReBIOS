@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // ReBIOS. If not, see <https://www.gnu.org/licenses/>.
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -32,15 +33,22 @@
 #include <sys/mm.h>
 #include <sys/x86.h>
 #include <virt/hv_timer.h>
+#include <virt/vcpu.h>
 
-// Each save is a write of the firmware's flash, and may hold the boot
-// processor for tens of milliseconds, so there is one at most every 10
-// seconds, and 360 at most a boot, but for the last before a panic, a reset,
-// or the power going off. Every write takes new room in the variable store, so
+// Each save is a write of the firmware's flash, a firmware call that cannot be
+// cut short and may take tens of milliseconds or more: so it runs only on a
+// processor whose vCPU is idle, waiting while none is, once every 10 seconds
+// at most, and 360 times at most a boot, but for the last before a panic, a
+// reset, or the power going off, which runs where that happens. A save under
+// way finishes, if the vCPU gets work meanwhile. Where the firmware writes its
+// flash in System Management Mode, every processor waits for the save, as the
+// processors that an SMI brings in leave it together (edk2-stable202611,
+// UefiCpuPkg/PiSmmCpuDxeSmm/MpService.c, SmiRendezvous()): a cost that this
+// debugging aid takes on. Every write takes new room in the variable store, so
 // each save writes only the text that the log gained since the last, in
 // variables of its own (handoff.h). Firmware gives the room back as it
 // collects the store's garbage, which rewrites the whole store
-// (edk2-stable202608, MdeModulePkg/Universal/Variable/RuntimeDxe/Variable.c,
+// (edk2-stable202611, MdeModulePkg/Universal/Variable/RuntimeDxe/Variable.c,
 // Reclaim()): EDK2's before ExitBootServices() alone, and others also where a
 // write does not fit, as Linux 7.3 has them do
 // (arch/x86/platform/efi/quirks.c, efi_query_variable_store()). Only the last
@@ -73,6 +81,8 @@ static size_t saved_count;
 static size_t variables;
 static bool finished;
 static size_t saves;
+// Whether the timer brought a save that no idle processor has made yet.
+static _Atomic(bool) due;
 
 // How many bytes, want at most, a variable named name_size bytes may hold with
 // kept bytes of the store left for later, in *size, as Linux 7.3's
@@ -199,6 +209,15 @@ static void refused(efi_status status) {
 
 static void timer_fired(void *ctx) {
     (void)ctx;
+    atomic_store_explicit(&due, true, memory_order_seq_cst);
+    vcpu_wake_idle();
+}
+
+void log_save_run(void) {
+    if (!atomic_load_explicit(&due, memory_order_acquire)
+     || !atomic_exchange_explicit(&due, false, memory_order_acq_rel)) {
+        return;
+    }
     if (!spinlock_try(&save_lock)) {
         return;
     }

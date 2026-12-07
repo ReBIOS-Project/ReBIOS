@@ -279,6 +279,9 @@ void vcpu_exit_after_turn(struct vcpu *v);
 
 // Interrupts the processor's halt, as one waiting for a start-up IPI is in.
 void vcpu_wake(struct cpu *cpu);
+// Wakes another processor whose vCPU is idle, where it sleeps, for work that
+// waits for one.
+void vcpu_wake_idle(void);
 
 // INIT# from the chipset, which reaches every processor, as an INIT IPI does,
 // and leaves one that waits for a start-up IPI waiting.
