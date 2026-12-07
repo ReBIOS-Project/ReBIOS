@@ -188,6 +188,10 @@ struct cpu {
     // Whether its vCPU waits rather than runs the guest: halted, or not
     // started.
     _Atomic(bool) idle;
+    // Whether, idle, it is to halt, having no work it could do: work handed to
+    // it wakes it then; else it finds that work itself, as an interrupt would
+    // end the slice it does it in.
+    _Atomic(bool) asleep;
     // Whether it got itself ready to run the guest, which the boot processor
     // waits for before it starts the next, so that what each times runs alone.
     _Atomic(bool) ready;

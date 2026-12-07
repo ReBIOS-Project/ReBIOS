@@ -699,6 +699,10 @@ bool acpi_working(void) {
         && atomic_load_explicit(&aml_wanted, memory_order_acquire);
 }
 
+bool acpi_bsp_bound(void) {
+    return atomic_load_explicit(&aml_bsp, memory_order_acquire);
+}
+
 bool acpi_sci_irq(uint32_t *irq) {
     if (sci_handler == NULL) {
         return false;

@@ -83,6 +83,8 @@ void acpi_namespace_start(void);
 // is another; whether the thread has work.
 void acpi_slice(void);
 bool acpi_working(void);
+// Whether the thread's work needs the boot processor, as GPE methods do.
+bool acpi_bsp_bound(void);
 // Waits for the SCI handlers that are running, then for the deferred work,
 // queued or under way, and what that work queues meanwhile, as uACPI's
 // uacpi_kernel_wait_for_work_completion() has it.
