@@ -41,8 +41,9 @@ bool mm_gib_pages(void);
 // Maps [base, base + size) for the hypervisor's accesses, uncached, wherever
 // its identity map has nothing yet, such as registers of a device above the
 // RAM it covers: its own pages alone, with 4 KiB pages but where a whole
-// aligned 2 MiB or 1 GiB of it takes one larger page.
-void mm_map_device(uintptr_t base, size_t size);
+// aligned 2 MiB or 1 GiB of it takes one larger page. False, and the log says
+// so, if it cannot.
+bool mm_map_device(uintptr_t base, size_t size);
 // As mm_map_device() does, under the PML4 at top, with zeroed pages for new
 // tables from alloc_table, which returns NULL when out of them. False if it
 // did, or if the range is beyond the reach of 4-level paging.

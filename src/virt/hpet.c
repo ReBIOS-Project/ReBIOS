@@ -186,6 +186,8 @@ void hpet_init(void) {
                     "HPET table ignored, as no HPET can be at its address %#llx in space %u\n",
                     (unsigned long long)hpet.address.address, hpet.address.address_space_id
                 );
+            } else if (!mm_map_device(base, HPET_SIZE)) {
+                printf("HPET table ignored, as its registers cannot be mapped\n");
             } else if ((base & (PAGE_SIZE - 1)) == 0 && hidden_count < MAX_HIDDEN
                     && (!allowed || fsb_capable(base))) {
                 hide(base, allowed ? "its timers can deliver through the FSB" : "hpet is off");

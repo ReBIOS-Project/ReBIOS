@@ -54,6 +54,9 @@
 #define REG_STATUS 0x2020
 #define REG_GA_LOG_HEAD 0x2040
 #define REG_GA_LOG_TAIL 0x2048
+// The most of the registers that Linux 7.3 maps, the performance counters'
+// among them (drivers/iommu/amd/amd_iommu_types.h, MMIO_REG_END_OFFSET).
+#define REGS_SIZE 0x80000
 
 #define CONTROL_IOMMU_EN ((uint64_t)1 << 0)
 #define CONTROL_EVENT_LOG_EN ((uint64_t)1 << 2)
@@ -506,6 +509,9 @@ bool amdvi_probe(const struct iommu_tables *tables, size_t *leaf_level) {
         u->base = tables->units[i].base;
         if (u->base == 0) {
             printf("AMD-Vi unit %zu has no registers\n", i);
+            return false;
+        }
+        if (!mm_map_device(u->base, REGS_SIZE)) {
             return false;
         }
         const struct iommu_tables_unit *t = &tables->units[i];

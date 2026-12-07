@@ -388,6 +388,10 @@ bool vtd_probe(const struct iommu_tables *tables, size_t *leaf_level) {
             printf("VT-d unit %zu has no registers: the DMAR table puts it at address 0\n", i);
             return false;
         }
+        size_t size = tables->units[i].vtd_size;
+        if (!mm_map_device(u->base, size > PAGE_SIZE ? size : PAGE_SIZE)) {
+            return false;
+        }
         u->cap = reg_read64(u, REG_CAP);
         u->ecap = reg_read64(u, REG_ECAP);
         // No unit answers there, which Linux 7.3 takes for a broken DMAR table

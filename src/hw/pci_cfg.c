@@ -32,6 +32,7 @@
 #include <lib/log.h>
 #include <lib/spinlock.h>
 #include <memory.h>
+#include <sys/mm.h>
 #include <sys/x86.h>
 
 // No smaller reserved part of a window is kept, as in Linux 7.3's
@@ -361,8 +362,9 @@ void pci_cfg_init(void) {
 
         // The base is that of bus 0, whatever the first bus.
         size_t size = ((uint64_t)entry.end_bus + 1) << 20;
-        bool usable = entry.address != 0 && entry.start_bus <= entry.end_bus && size <= top
-                   && entry.address <= top - size;
+        bool fits = size <= UINTPTR_MAX - entry.address;
+        bool usable = entry.address != 0 && entry.start_bus <= entry.end_bus && fits
+                   && (entry.address + size <= top || mm_map_device(entry.address, size));
         printf(
             "PCI segment %u buses %02x-%02x: configuration space at %#llx%s\n",
             entry.segment, entry.start_bus, entry.end_bus, (unsigned long long)entry.address,

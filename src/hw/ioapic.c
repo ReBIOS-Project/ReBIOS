@@ -28,6 +28,7 @@
 #include <lib/log.h>
 #include <lib/spinlock.h>
 #include <memory.h>
+#include <sys/mm.h>
 
 #define IOAPIC_REGSEL 0x00
 #define IOAPIC_WINDOW 0x10
@@ -133,7 +134,8 @@ static void add(const struct acpi_madt_ioapic *entry) {
         printf("I/O APIC %u at address 0 is left out\n", entry->id);
         return;
     }
-    if (base + IOAPIC_MMIO_SIZE > core_handoff->map_top) {
+    if (base + IOAPIC_MMIO_SIZE > core_handoff->map_top
+     && !mm_map_device(base, IOAPIC_MMIO_SIZE)) {
         printf("I/O APIC %u at %#llx is out of reach\n", entry->id, (unsigned long long)base);
         return;
     }

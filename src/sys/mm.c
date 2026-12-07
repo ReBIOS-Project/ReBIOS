@@ -23,6 +23,7 @@
 #include <lib/spinlock.h>
 #include <lib/util.h>
 #include <memory.h>
+#include <sys/cpu.h>
 #include <sys/x86.h>
 
 // A bitmap of the heap's pages, set when used, kept at the start of the heap.
@@ -217,7 +218,19 @@ static void *heap_table(void) {
     return page_alloc(1);
 }
 
-void mm_map_device(uintptr_t base, size_t size) {
+bool mm_map_device(uintptr_t base, size_t size) {
+    // Past the processor's physical addresses nothing is, and an entry's
+    // address there would set reserved bits (SDM 325462-093 Vol. 3A, 5.5.4,
+    // Table 5-16), so that Linux 7.3's ioremap() refuses one too
+    // (arch/x86/mm/ioremap.c, phys_addr_valid()).
+    uint64_t width = (uint64_t)1 << cpu_physical_address_bits();
+    if (size > width || base > width - size) {
+        printf(
+            "Cannot map device registers at %#llx, past the processor's physical addresses\n",
+            (unsigned long long)base
+        );
+        return false;
+    }
     uint64_t *top = table_of(read_cr3());
     if ((read_cr4() & CR4_LA57) != 0) {
         top = table_of(top[0]);
@@ -228,6 +241,7 @@ void mm_map_device(uintptr_t base, size_t size) {
     if (!mapped) {
         printf("Cannot map device registers at %#llx\n", (unsigned long long)base);
     }
+    return mapped;
 }
 
 void mm_write_combining(uintptr_t base, size_t size) {

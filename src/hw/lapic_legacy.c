@@ -27,6 +27,7 @@
 #include <hw/lapic.h>
 #include <lib/log.h>
 #include <lib/printf.h>
+#include <sys/mm.h>
 #include <sys/x86.h>
 
 // The vector a legacy BIOS's IRQ 7 handler serves, which copes with spurious
@@ -200,7 +201,8 @@ void lapic_legacy_init(void) {
     uint64_t found_base = rdmsr(MSR_IA32_APIC_BASE);
     bool x2apic = (found_base & APIC_BASE_EXTD) != 0;
     uintptr_t registers = found_base & APIC_BASE_ADDRESS;
-    if (!x2apic && registers + LAPIC_MMIO_SIZE > core_handoff->map_top) {
+    if (!x2apic && registers + LAPIC_MMIO_SIZE > core_handoff->map_top
+     && !mm_map_device(registers, LAPIC_MMIO_SIZE)) {
         printf("Local APIC registers at %#llx are out of reach\n", (unsigned long long)registers);
         return;
     }

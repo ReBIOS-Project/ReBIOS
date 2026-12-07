@@ -46,6 +46,7 @@
 #include <lib/time.h>
 #include <memory.h>
 #include <sys/cpu.h>
+#include <sys/mm.h>
 #include <sys/thread.h>
 #include <sys/x86.h>
 
@@ -119,9 +120,12 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr *out_rsdp_address) {
     return UACPI_STATUS_OK;
 }
 
+// Any address, as Linux 7.3's acpi_os_map_memory() maps: what lies above the
+// RAM that the identity map covers, such as the chipset's private
+// configuration registers, is mapped as it is reached.
 void *uacpi_kernel_map(uacpi_phys_addr addr, uacpi_size len) {
-    uintptr_t top = core_handoff->map_top;
-    if (len > top || addr > top - len) {
+    if (len > UINTPTR_MAX - addr
+     || (addr + len > core_handoff->map_top && !mm_map_device(addr, len))) {
         return UACPI_MAP_FAILED;
     }
     return (void *)(uintptr_t)addr;
