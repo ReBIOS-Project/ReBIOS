@@ -253,6 +253,16 @@ bool lapic_host_x2apic(void) {
     return host_x2apic;
 }
 
+bool lapic_high_requested(void) {
+    // IRR's last register holds vectors E0h to FFh (SDM 325462-093 Vol. 3A,
+    // 13.8.4).
+    uint32_t reg = APIC_IRR + 0x70;
+    if (host_x2apic) {
+        return (uint32_t)rdmsr(MSR_X2APIC_FIRST + (reg >> 4)) != 0;
+    }
+    return *xapic_reg(reg) != 0;
+}
+
 // Where the firmware left the boot processor's local APIC in x2APIC mode,
 // lapic_host_choose() chose it, so the APIC only ever enters x2APIC mode here,
 // which keeps its registers (SDM 325462-093 Vol. 3A, 13.12.5). A processor

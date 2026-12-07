@@ -22,6 +22,7 @@
 #include <virt/vga.h>
 #include <core.h>
 #include <handoff.h>
+#include <hw/lapic.h>
 #include <hw/pci_assign.h>
 #include <hw/pci_cfg.h>
 #include <hw/pci_enum.h>
@@ -151,7 +152,7 @@
 #define REDRAW_SHARE 4
 // The longest piece of drawing that a processor's drawing thread does at once,
 // with interrupts off as the guest's SIMD registers are set aside for it, but
-// for the last share that it began.
+// for the last line or row that it began.
 #define PIECE_NS ((uint64_t)100000)
 // A frame compares every line of a VBE mode's display this often, so that what
 // the dirty flags do not show, devices' writes for instance, shows all the
@@ -414,6 +415,13 @@ struct vga_scratch {
     struct thread thread;
 };
 
+// A share that a processor stopped partway through, and the line or row to go
+// on from.
+struct share_left {
+    uint32_t share;
+    uint32_t from;
+};
+
 // The frame being drawn, which every processor takes part in, SHARE_LINES
 // lines at a time: first its source lines marked where they changed, then the
 // display's rows drawn into the back buffer, then what changed copied to the
@@ -435,6 +443,13 @@ static struct {
     uint32_t draw_chunks;
     _Atomic(uint32_t) draw_next;
     _Atomic(uint32_t) draw_done;
+    // The shares of source lines and of display rows that a processor stopped
+    // partway through, which go on first, each listed once at most.
+    struct spinlock left_lock;
+    struct share_left *lines_left;
+    _Atomic(uint32_t) lines_left_count;
+    struct share_left *rows_left;
+    _Atomic(uint32_t) rows_left_count;
     // The framebuffer's rectangle that each share of display rows changed,
     // which the copy goes through, and whether it copies the whole framebuffer
     // instead.
@@ -3142,10 +3157,89 @@ static void mark_vga(const struct vga_draw_ops *ops, struct vga_scratch *s, uint
     out.changed_end[y] = pixel_end;
 }
 
-static void mark_share(const struct vga_draw_ops *ops, struct vga_scratch *s, uint32_t share) {
-    uint32_t first = share * SHARE_LINES;
-    uint32_t end = first + SHARE_LINES < out.height ? first + SHARE_LINES : out.height;
-    for (size_t y = first; y < end; y++) {
+// A piece of a processor's part in the frame, which ends after a line, a row,
+// or a copied row once its time is up, or once an interrupt waits for the
+// processor, which goes first: one of its vCPU's, the kick of a start-up IPI,
+// or its timer's at the end of its share. Its first line or row always goes
+// ahead.
+struct piece {
+    uint64_t until;
+    bool begun;
+};
+
+static bool piece_over(struct piece *p) {
+    if (!p->begun) {
+        p->begun = true;
+        return false;
+    }
+    // The hypervisor's vectors are all from F0h on (virt/vlapic.h).
+    return time_ns() >= p->until || lapic_high_requested();
+}
+
+// Where a share of lines ends: SHARE_LINES on, or at the last.
+static uint32_t share_end(uint32_t share, uint32_t lines) {
+    uint32_t end = share * SHARE_LINES + SHARE_LINES;
+    return end < lines ? end : lines;
+}
+
+static void share_leave(
+    struct share_left *left,
+    _Atomic(uint32_t) *count,
+    uint32_t share,
+    uint32_t from
+) {
+    spinlock_acquire(&job.left_lock);
+    uint32_t n = atomic_load_explicit(count, memory_order_relaxed);
+    left[n] = (struct share_left){ share, from };
+    atomic_store_explicit(count, n + 1, memory_order_release);
+    spinlock_release(&job.left_lock);
+}
+
+// A share to work on, one that a processor stopped partway through first, and
+// the line or row to go on from. False where none is left.
+static bool share_take(
+    struct share_left *left,
+    _Atomic(uint32_t) *count,
+    _Atomic(uint32_t) *next,
+    uint32_t chunks,
+    uint32_t *share,
+    uint32_t *from
+) {
+    if (atomic_load_explicit(count, memory_order_acquire) != 0) {
+        spinlock_acquire(&job.left_lock);
+        uint32_t n = atomic_load_explicit(count, memory_order_relaxed);
+        if (n != 0) {
+            *share = left[n - 1].share;
+            *from = left[n - 1].from;
+            atomic_store_explicit(count, n - 1, memory_order_release);
+            spinlock_release(&job.left_lock);
+            return true;
+        }
+        spinlock_release(&job.left_lock);
+    }
+    uint32_t taken = atomic_fetch_add_explicit(next, 1, memory_order_acq_rel);
+    if (taken >= chunks) {
+        return false;
+    }
+    *share = taken;
+    *from = taken * SHARE_LINES;
+    return true;
+}
+
+// Marks the share's source lines from line from, until the piece is over.
+// Returns the line it got to.
+static uint32_t mark_share(
+    const struct vga_draw_ops *ops,
+    struct vga_scratch *s,
+    uint32_t share,
+    uint32_t from,
+    struct piece *p
+) {
+    uint32_t end = share_end(share, out.height);
+    for (size_t y = from; y < end; y++) {
+        if (piece_over(p)) {
+            return (uint32_t)y;
+        }
         out.changed_first[y] = 0;
         out.changed_end[y] = 0;
         if (job.vbe) {
@@ -3154,6 +3248,7 @@ static void mark_share(const struct vga_draw_ops *ops, struct vga_scratch *s, ui
             mark_vga(ops, s, (uint32_t)y);
         }
     }
+    return end;
 }
 
 // The display columns of row y that its source lines changed, if any, and the
@@ -3211,15 +3306,21 @@ static const uint32_t *row_pixels(
     return to;
 }
 
-static struct rect draw_rows(
+// Draws display rows r0 to r1 until the piece is over, adding what they
+// changed to dirty. Returns the row it got to.
+static uint32_t draw_rows(
     const struct vga_draw_ops *ops,
     struct vga_scratch *s,
     uint32_t r0,
-    uint32_t r1
+    uint32_t r1,
+    struct rect *dirty,
+    struct piece *p
 ) {
     const struct handoff_framebuffer *fb = &core_handoff->video.framebuffer;
-    struct rect dirty = { 0, 0, 0, 0 };
     for (size_t y = r0; y < r1; y++) {
+        if (piece_over(p)) {
+            return (uint32_t)y;
+        }
         uint32_t top;
         uint32_t bottom;
         uint32_t weight;
@@ -3235,19 +3336,22 @@ static struct rect draw_rows(
             const uint32_t *pixels = row_pixels(ops, s, top, bottom, weight, x0, x1, NULL);
             back_row(ops, row, out.x + x0, pixels + x0, x1 - x0);
         }
-        rect_add(&dirty, screen_rect(x0, x1, (uint32_t)y, (uint32_t)y + 1));
+        rect_add(dirty, screen_rect(x0, x1, (uint32_t)y, (uint32_t)y + 1));
     }
-    return dirty;
+    return r1;
 }
 
 // The rows of a turned display, which run down the framebuffer's columns:
-// every row of the share, over the columns any of them changed, in the
-// processor's band, then turned into the back buffer.
-static struct rect draw_band(
+// rows r0 to r1 until the piece is over, over the columns any of them changed,
+// in the processor's band, then turned into the back buffer, adding what they
+// changed to dirty. Returns the row it got to.
+static uint32_t draw_band(
     const struct vga_draw_ops *ops,
     struct vga_scratch *s,
     uint32_t r0,
-    uint32_t r1
+    uint32_t r1,
+    struct rect *dirty,
+    struct piece *p
 ) {
     const struct handoff_framebuffer *fb = &core_handoff->video.framebuffer;
     uint32_t from = UINT32_MAX;
@@ -3263,17 +3367,20 @@ static struct rect draw_band(
             to = x1 > to ? x1 : to;
         }
     }
-    struct rect dirty = { 0, 0, 0, 0 };
     if (from >= to) {
-        return dirty;
+        return r1;
     }
     size_t columns = to - from;
-    for (size_t y = r0; y < r1; y++) {
+    uint32_t end = r0;
+    for (; end < r1; end++) {
+        if (piece_over(p)) {
+            break;
+        }
         uint32_t top;
         uint32_t bottom;
         uint32_t weight;
-        row_sources((uint32_t)y, &top, &bottom, &weight);
-        uint32_t *band_row = s->band + (y - r0) * columns;
+        row_sources(end, &top, &bottom, &weight);
+        uint32_t *band_row = s->band + (size_t)(end - r0) * columns;
         const uint32_t *pixels = row_pixels(ops, s, top, bottom, weight, from, to, NULL);
         if (out.format == FORMAT_XBGR) {
             ops->to_xbgr(band_row, pixels + from, columns);
@@ -3285,10 +3392,14 @@ static struct rect draw_band(
             }
         }
     }
-    dirty = screen_rect(from, to, r0, r1);
+    if (end == r0) {
+        return r0;
+    }
+    struct rect band = screen_rect(from, to, r0, end);
+    rect_add(dirty, band);
     if (fb->bpp != 32) {
         // Pixels of other sizes one at a time.
-        for (size_t y = r0; y < r1; y++) {
+        for (size_t y = r0; y < end; y++) {
             for (size_t x = from; x < to; x++) {
                 struct rect at = screen_rect(
                     (uint32_t)x, (uint32_t)x + 1, (uint32_t)y, (uint32_t)y + 1
@@ -3299,34 +3410,47 @@ static struct rect draw_band(
                 );
             }
         }
-        return dirty;
+        return end;
     }
     // Column x of the display is a row of the framebuffer, and its rows run
     // along it: right to left turned clockwise, down the framebuffer's rows
     // and left to right turned anticlockwise, up them.
     ptrdiff_t pitch = (ptrdiff_t)(fb->pitch / sizeof(uint32_t));
     uint32_t *back = (uint32_t *)out.back;
-    uint32_t rows = r1 - r0;
+    uint32_t rows = end - r0;
     if (fb->rotation == HANDOFF_ROTATE_90) {
         ops->transpose(
-            back + (ptrdiff_t)dirty.y0 * pitch + dirty.x0, pitch,
+            back + (ptrdiff_t)band.y0 * pitch + band.x0, pitch,
             s->band + (size_t)(rows - 1) * columns, -(ptrdiff_t)columns,
             rows, columns
         );
     } else {
         ops->transpose(
-            back + (ptrdiff_t)(dirty.y1 - 1) * pitch + dirty.x0, -pitch, s->band,
-            (ptrdiff_t)columns, rows, columns
+            back + (ptrdiff_t)(band.y1 - 1) * pitch + band.x0, -pitch, s->band, (ptrdiff_t)columns,
+            rows, columns
         );
     }
-    return dirty;
+    return end;
 }
 
-static void draw_share(const struct vga_draw_ops *ops, struct vga_scratch *s, uint32_t share) {
+// Draws the share's display rows from row from, until the piece is over.
+// Returns the row it got to.
+static uint32_t draw_share(
+    const struct vga_draw_ops *ops,
+    struct vga_scratch *s,
+    uint32_t share,
+    uint32_t from,
+    struct piece *p
+) {
     uint32_t r0 = share * SHARE_LINES;
-    uint32_t r1 = r0 + SHARE_LINES < out.h ? r0 + SHARE_LINES : out.h;
-    bool turned = core_handoff->video.framebuffer.rotation != HANDOFF_ROTATE_0;
-    job.dirty[share] = turned ? draw_band(ops, s, r0, r1) : draw_rows(ops, s, r0, r1);
+    uint32_t r1 = share_end(share, out.h);
+    if (from == r0) {
+        job.dirty[share] = (struct rect){ 0, 0, 0, 0 };
+    }
+    if (core_handoff->video.framebuffer.rotation != HANDOFF_ROTATE_0) {
+        return draw_band(ops, s, from, r1, &job.dirty[share], p);
+    }
+    return draw_rows(ops, s, from, r1, &job.dirty[share], p);
 }
 
 // Gets the copy ready once the last display row is drawn: of the whole
@@ -3391,13 +3515,11 @@ static bool idle_this(void) {
 }
 
 // Copies what the frame changed to the framebuffer from where the copy got to,
-// a row at a time, until done or time_ns() reaches until. Returns whether
-// done.
-static bool copy_on(const struct vga_draw_ops *ops, uint64_t until) {
+// a row at a time, until done or the piece is over. Returns whether done.
+static bool copy_on(const struct vga_draw_ops *ops, struct piece *p) {
     const struct handoff_framebuffer *fb = &core_handoff->video.framebuffer;
     uint8_t *screen = (uint8_t *)(uintptr_t)fb->base;
     size_t size = fb->bpp / 8;
-    bool copied = false;
     for (; job.copy_rect < job.dirty_count; job.copy_rect++) {
         struct rect r = job.dirty[job.copy_rect];
         if (r.x0 >= r.x1) {
@@ -3407,12 +3529,11 @@ static bool copy_on(const struct vga_draw_ops *ops, uint64_t until) {
             job.copy_row = r.y0;
         }
         for (; job.copy_row < r.y1; job.copy_row++) {
-            if (copied && time_ns() >= until) {
+            if (piece_over(p)) {
                 return false;
             }
             size_t offset = (size_t)job.copy_row * fb->pitch + r.x0 * size;
             ops->copy_fb(screen + offset, out.back + offset, (r.x1 - r.x0) * size);
-            copied = true;
         }
         job.copy_row = 0;
     }
@@ -3426,7 +3547,9 @@ static bool work_left(void) {
     switch (atomic_load_explicit(&job.step, memory_order_acquire)) {
         case STEP_DRAW: {
             if (atomic_load_explicit(&job.mark_next, memory_order_relaxed) >= job.mark_chunks
-             && atomic_load_explicit(&job.draw_next, memory_order_relaxed) >= job.draw_chunks) {
+             && atomic_load_explicit(&job.draw_next, memory_order_relaxed) >= job.draw_chunks
+             && atomic_load_explicit(&job.lines_left_count, memory_order_acquire) == 0
+             && atomic_load_explicit(&job.rows_left_count, memory_order_acquire) == 0) {
                 return false;
             }
             struct cpu *idle = idle_this() ? NULL : idle_other();
@@ -3445,9 +3568,10 @@ static bool work_left(void) {
 }
 
 // A piece of this processor's part in the frame being drawn, with interrupts
-// off, until no part is left for it or PIECE_NS has passed. The processor that
-// draws the last display row hands the copy to the one that copies fastest,
-// which ends the frame.
+// off, until no part is left for it or the piece is over: a share it stops
+// partway through goes on first, by whichever processor takes the next. The
+// processor that draws the last display row hands the copy to the one that
+// copies fastest, which ends the frame.
 static void work_piece(void) {
     struct cpu *cpu = this_cpu();
     struct vga_scratch *s = cpu->vga_scratch;
@@ -3463,7 +3587,7 @@ static void work_piece(void) {
         return;
     }
     uint64_t start = time_ns();
-    uint64_t until = start + PIECE_NS;
+    struct piece piece = { start + PIECE_NS, false };
     uint32_t generation = atomic_load_explicit(&job.generation, memory_order_acquire);
     if (s->generation != generation) {
         s->generation = generation;
@@ -3473,38 +3597,53 @@ static void work_piece(void) {
     const struct vga_draw_ops *ops = vga_draw_ops();
     simd_begin(vga_draw_level());
     bool done = false;
-    for (bool first = true; ; first = false) {
-        if (!first && time_ns() >= until) {
+    for (;;) {
+        if (piece.begun && piece_over(&piece)) {
             break;
         }
         vcpu_serve_pause();
         uint32_t step = atomic_load_explicit(&job.step, memory_order_acquire);
         if (step == STEP_COPY) {
             if (cpu == job.copier) {
-                done = copy_on(ops, until);
+                done = copy_on(ops, &piece);
             }
             break;
         }
         if (step != STEP_DRAW) {
             break;
         }
-        uint32_t share = atomic_fetch_add_explicit(&job.mark_next, 1, memory_order_acq_rel);
-        if (share < job.mark_chunks) {
-            mark_share(ops, s, share);
+        uint32_t share;
+        uint32_t from;
+        bool lines = share_take(
+            job.lines_left, &job.lines_left_count, &job.mark_next, job.mark_chunks, &share, &from
+        );
+        if (lines) {
+            uint32_t got = mark_share(ops, s, share, from, &piece);
+            if (got < share_end(share, out.height)) {
+                share_leave(job.lines_left, &job.lines_left_count, share, got);
+                break;
+            }
             atomic_fetch_add_explicit(&job.mark_done, 1, memory_order_acq_rel);
             continue;
         }
         // The display rows wait for every source line, which others may still
         // be marking.
         if (atomic_load_explicit(&job.mark_done, memory_order_acquire) < job.mark_chunks) {
+            piece.begun = true;
             cpu_relax();
             continue;
         }
-        share = atomic_fetch_add_explicit(&job.draw_next, 1, memory_order_acq_rel);
-        if (share >= job.draw_chunks) {
+        bool rows = share_take(
+            job.rows_left, &job.rows_left_count, &job.draw_next, job.draw_chunks, &share, &from
+        );
+        if (!rows) {
             break;
         }
-        draw_share(ops, s, share);
+        uint32_t got = draw_share(ops, s, share, from, &piece);
+        if (got < share_end(share, out.h)) {
+            share_leave(job.rows_left, &job.rows_left_count, share, got);
+            break;
+        }
         uint32_t drawn = atomic_fetch_add_explicit(&job.draw_done, 1, memory_order_acq_rel) + 1;
         if (drawn == job.draw_chunks) {
             copy_ready();
@@ -3541,6 +3680,8 @@ static void job_start(bool vbe_mode, bool all, uint32_t lines) {
     atomic_store_explicit(&job.mark_done, 0, memory_order_relaxed);
     atomic_store_explicit(&job.draw_next, 0, memory_order_relaxed);
     atomic_store_explicit(&job.draw_done, 0, memory_order_relaxed);
+    atomic_store_explicit(&job.lines_left_count, 0, memory_order_relaxed);
+    atomic_store_explicit(&job.rows_left_count, 0, memory_order_relaxed);
     atomic_fetch_add_explicit(&job.generation, 1, memory_order_acq_rel);
     atomic_store_explicit(&job.step, STEP_DRAW, memory_order_release);
     bool idle = idle_this();
@@ -4059,6 +4200,10 @@ bool vga_init(void) {
     out.changed_first = page_alloc(page_count(lines * sizeof(uint32_t)));
     out.changed_end = page_alloc(page_count(lines * sizeof(uint32_t)));
     job.dirty = page_alloc(page_count((screen_height / SHARE_LINES + 1) * sizeof(struct rect)));
+    job.lines_left = page_alloc(page_count((lines / SHARE_LINES + 1) * sizeof(struct share_left)));
+    job.rows_left = page_alloc(
+        page_count((screen_height / SHARE_LINES + 1) * sizeof(struct share_left))
+    );
     out.back = (uint8_t *)(uintptr_t)h->video.back_base;
     out.format = fb_format(fb);
     mm_write_combining(fb->base, (uint64_t)fb->pitch * fb->height);

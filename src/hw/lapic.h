@@ -141,6 +141,10 @@ void lapic_host_long_ids(void);
 // command names a shorthand, and waits for the APIC to take it.
 void lapic_send_ipi(uint32_t dest, uint32_t command);
 void lapic_eoi(void);
+// Whether the calling processor's local APIC holds a request for a vector from
+// E0h on, in the mode lapic_host_choose() chose, which an interrupt with
+// interrupts off leaves pending.
+bool lapic_high_requested(void);
 
 // Chooses, once, the mode the hypervisor keeps every local APIC in: x2APIC
 // mode where the firmware locked it or left the calling processor's in it, or
