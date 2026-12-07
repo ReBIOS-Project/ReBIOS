@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct cpu;
 struct usb_controller;
 
 // Keeps memory for the USB host stack, and shows the guest the machine's USB
@@ -32,12 +33,16 @@ void usb_init(void);
 // then.
 void usb_start(void);
 
-// A slice of the boot processor's time for the stack, whose work goes on from
-// where the last one left it, one in four at most while the guest wants the
-// processor, as it does unless guest_waiting.
+// A slice of the calling processor's time for the stack, whose work goes on
+// from where the last one left it, one in four at most while the guest wants
+// the processor, as it does unless guest_waiting; none where another processor
+// has the stack's thread.
 void usb_slice(bool guest_waiting);
 // Whether the stack has work under way, not waiting for anything.
 bool usb_working(void);
+// By the TSC, when the stack's next slice is due, for the processor that ran
+// the last one, whose timer brings it, else 0.
+uint64_t usb_keeper_deadline(const struct cpu *cpu);
 // The controllers the hypervisor drives for the guest, suspended before the
 // machine sleeps, as a BIOS's legacy USB support has them, and resumed after
 // it woke, or did not sleep, their devices ready again before the guest goes

@@ -41,6 +41,7 @@
 #include <virt/nvmx.h>
 #include <virt/pci_virt.h>
 #include <virt/svm.h>
+#include <virt/usb.h>
 #include <virt/vcpu.h>
 #include <virt/virt.h>
 #include <virt/vmx.h>
@@ -1394,6 +1395,21 @@ void vlapic_timer_program(struct vcpu *v) {
     }
     if (v->threads_due != 0 && (next == 0 || v->threads_due < next)) {
         next = v->threads_due;
+    }
+    // The USB stack's next slice, where the processor ran the last, which
+    // waits for the processor's share unless it is idle (virt/vcpu.c). One due
+    // already is an idle processor's coming turn's, whose slice its interrupt
+    // would end.
+    uint64_t usb = usb_keeper_deadline(v->cpu);
+    bool idle = atomic_load_explicit(&v->cpu->idle, memory_order_acquire);
+    if (usb != 0 && !idle && usb < v->threads_after) {
+        usb = v->threads_after;
+    }
+    if (usb != 0 && idle && usb <= earliest) {
+        usb = 0;
+    }
+    if (usb != 0 && (next == 0 || usb < next)) {
+        next = usb;
     }
     if (v->exit_after_turn) {
         v->exit_after_turn = false;

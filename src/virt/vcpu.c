@@ -451,7 +451,7 @@ static struct cpu *idle_elsewhere(void) {
 static void threads_turn(struct vcpu *v, bool waiting) {
     struct cpu *cpu = v->cpu;
     bool aml = acpi_working();
-    bool usb = cpu->bsp && usb_working();
+    bool usb = usb_working();
     bool draw = vga_redrawing();
     if (!aml && !usb && !draw) {
         return;
@@ -462,7 +462,7 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     // waits for its share, and an exit that used up the slice leaves it none:
     // it goes on at an exit that leaves some, or while the guest waits.
     bool aml_asked = aml && vacpi_call_waits(cpu);
-    bool usb_asked = usb && usb_disk_busy();
+    bool usb_asked = usb && cpu->bsp && usb_disk_busy();
     if (!waiting && (aml_asked || usb_asked)) {
         cpu_slice_start();
     }
@@ -481,10 +481,13 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     // rather than into the share of one whose guest runs, a frame's parts
     // seeing to that themselves (virt/vga.c).
     bool aml_here = aml && !aml_asked;
-    if (!waiting && aml_here && !acpi_bsp_bound()) {
+    bool aml_away = aml_here && !acpi_bsp_bound();
+    bool usb_here = usb && !usb_asked;
+    if (!waiting && (aml_away || usb_here)) {
         struct cpu *other = idle_elsewhere();
         if (other != NULL) {
-            aml_here = false;
+            aml_here = aml_here && !aml_away;
+            usb_here = false;
             // The work is there before the processor is seen asleep, which
             // looks for it after it says so.
             atomic_thread_fence(memory_order_seq_cst);
@@ -504,7 +507,7 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     if (rest && aml_here) {
         acpi_slice();
     }
-    if (rest && usb && !usb_asked && !cpu_slice_over()) {
+    if (rest && usb_here && !cpu_slice_over()) {
         usb_slice(waiting);
     }
     window_close(v, waiting, taking);
@@ -531,15 +534,15 @@ void vcpu_before_entry(struct vcpu *v) {
     // A pause that an interrupt in a thread brought.
     service_pause(v);
     // The processor's timer brings the next turn of threads with work left on
-    // it: the boot processor's for the USB stack, for GPE methods, and for the
-    // AML thread's other work where no processor is idle to take it, and any
+    // it: the boot processor's for GPE methods, and for the AML and USB
+    // threads' other work where no processor is idle to take it, and any
     // processor's with a part left in the frame being drawn. A guest idling in
     // MWAIT may well not exit before then. A turn that never came is due at
     // once.
     v->threads_due = 0;
     bool kept = false;
     if (v->cpu->bsp && (acpi_working() || usb_working())) {
-        kept = usb_working() || acpi_bsp_bound() || idle_elsewhere() == NULL;
+        kept = (acpi_working() && acpi_bsp_bound()) || idle_elsewhere() == NULL;
     }
     if (kept || vga_redrawing()) {
         v->threads_due = v->threads_after != 0 ? v->threads_after : rdtsc();
@@ -702,10 +705,10 @@ void vcpu_wait(
         }
         vga_refresh();
         // Work under way goes on while the guest waits, the AML thread on any
-        // processor it may run on, the USB thread on the boot processor.
+        // processor it may run on, the USB thread on any.
         atomic_store_explicit(&cpu->asleep, true, memory_order_seq_cst);
         bool aml = acpi_working() && (cpu->bsp || !acpi_bsp_bound());
-        if (spin || vga_redrawing() || aml || (cpu->bsp && usb_working())) {
+        if (spin || vga_redrawing() || aml || usb_working()) {
             atomic_store_explicit(&cpu->asleep, false, memory_order_relaxed);
             asm volatile (
                 "sti\n\t"
@@ -1356,10 +1359,12 @@ void vcpu_wait_for_sipi(struct vcpu *v) {
             hv_timer_run();
         }
         vlapic_timer_program(v);
-        // The processor draws while it waits, the guest not running it.
+        // The processor draws while it waits, the guest not running it, its
+        // timer then bringing the next turn of the work it keeps.
         if (!starting) {
             vga_refresh();
             threads_turn(v, true);
+            vlapic_timer_program(v);
         }
         // What interrupts brought while the threads ran, whose kick for a
         // start-up IPI would leave no trace for the halt.
@@ -1369,7 +1374,7 @@ void vcpu_wait_for_sipi(struct vcpu *v) {
         }
         atomic_store_explicit(&cpu->asleep, true, memory_order_seq_cst);
         bool aml = acpi_working() && (cpu->bsp || !acpi_bsp_bound());
-        if (!starting && (vga_redrawing() || aml)) {
+        if (!starting && (vga_redrawing() || aml || usb_working())) {
             atomic_store_explicit(&cpu->asleep, false, memory_order_relaxed);
             cpu_relax();
         } else {

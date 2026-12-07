@@ -48,6 +48,22 @@ void hv_timer_set(struct hv_timer *timer, uint64_t tsc) {
     vcpu_kick(smp_cpu(0));
 }
 
+void hv_timer_later(struct hv_timer *timer, uint64_t tsc) {
+    uint64_t was = atomic_load_explicit(&timer->deadline, memory_order_acquire);
+    // Still armed at was, the boot processor's timer comes by then.
+    bool moved = was != 0 && tsc >= was;
+    if (moved) {
+        moved = atomic_compare_exchange_strong_explicit(
+            &timer->deadline, &was, tsc, memory_order_acq_rel, memory_order_relaxed
+        );
+    }
+    if (!moved) {
+        hv_timer_set(timer, tsc);
+        return;
+    }
+    atomic_store_explicit(&changed, true, memory_order_release);
+}
+
 // The flag is lowered before the deadlines are read, by a locked exchange that
 // no read passes, so that a set while they are read raises it again.
 uint64_t hv_timer_next(void) {
