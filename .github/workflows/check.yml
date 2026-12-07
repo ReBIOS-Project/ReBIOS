@@ -41,6 +41,9 @@ jobs:
       - name: Build ReBIOS and its USB stick image (GNU, gold)
         run: make usb -j$(nproc) LDFLAGS=-fuse-ld=gold CFLAGS='-g -O2 -pipe -Werror' && make clean
 
+      - name: Build ReBIOS and its USB stick image (GNU, LTO, as releases are)
+        run: make usb -j$(nproc) CFLAGS='-g -O2 -pipe -flto -Werror' && make clean
+
       - name: Build ReBIOS and its USB stick image (LLVM)
         run: make usb -j$(nproc) TOOLCHAIN=llvm CFLAGS='-g -O2 -pipe -Werror' && make clean
 

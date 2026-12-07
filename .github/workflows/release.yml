@@ -89,7 +89,10 @@ jobs:
         run: make dist
 
       # The binary and the USB stick image are built from the tarball, so
-      # that they are what the tarball builds.
+      # that they are what the tarball builds, with GCC's link-time
+      # optimisation: of GCC and Clang, each with and without it, that build
+      # ran the fewest instructions for each exit of the guest that was
+      # measured.
       - name: Build ReBIOS and its USB stick image from the source release tarball
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag }}
@@ -98,7 +101,7 @@ jobs:
           VERSION="${TAG_NAME#v}"
           mkdir build
           tar -xf "rebios-$VERSION.tar.xz" -C build
-          make -C "build/rebios-$VERSION" -j"$(nproc)" usb
+          make -C "build/rebios-$VERSION" -j"$(nproc)" CFLAGS='-g -O2 -pipe -flto' usb
           cp "build/rebios-$VERSION/bin/rebios.efi" "build/rebios-$VERSION/bin/rebios-usb.img" ./
 
       - name: Upload release artifacts
