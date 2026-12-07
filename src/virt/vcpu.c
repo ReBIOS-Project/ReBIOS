@@ -384,10 +384,9 @@ static void watchdog(struct vcpu *v) {
     );
 }
 
-// While the guest runs, threads that neither it nor the display waits on wait
-// between their turns 19 times as long as their last turn took: a twentieth of
-// the processor.
-#define THREADS_SHARE 19
+// While the guest runs, work that it does not wait on waits between its turns
+// 99 times as long as its last turn took: a hundredth of the processor.
+#define THREADS_SHARE 99
 
 // Interrupts on for threads, so that an interrupt preempts whatever thread
 // runs then, or keeps the next from starting, for the guest (sys/thread.c). A
@@ -447,18 +446,16 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     }
     // What the guest waits on goes first, from a slice of its own, and runs
     // until it yields or an interrupt preempts it for the guest, as the guest
-    // does nothing else meanwhile. So does a frame being drawn, which the
-    // display waits on, and whose frames come no more often than virt/vga.c
-    // paces them. The rest waits for its share, and an exit that used up the
-    // slice leaves it none: it goes on at an exit that leaves some, or while
-    // the guest waits.
+    // does nothing else meanwhile. The rest, a frame being drawn among it,
+    // waits for its share, and an exit that used up the slice leaves it none:
+    // it goes on at an exit that leaves some, or while the guest waits.
     bool aml_asked = aml && vacpi_call_waits(cpu);
     bool usb_asked = usb && usb_disk_busy();
-    if (!waiting && (aml_asked || usb_asked || draw)) {
+    if (!waiting && (aml_asked || usb_asked)) {
         cpu_slice_start();
     }
     bool shared = waiting || (!cpu_slice_over() && rdtsc() >= v->threads_after);
-    if (!aml_asked && !usb_asked && !draw && !shared) {
+    if (!aml_asked && !usb_asked && !shared) {
         return;
     }
     bool taking = window_open(v, waiting, true);
@@ -468,13 +465,13 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     if (aml_asked) {
         acpi_slice();
     }
-    if (draw) {
-        vga_slice();
-    }
     uint64_t start = rdtsc();
     bool rest = shared && !cpu_slice_over();
     if (rest) {
         slice_arm(v);
+    }
+    if (rest && draw) {
+        vga_slice();
     }
     if (rest && aml && !aml_asked) {
         acpi_slice();
@@ -483,7 +480,9 @@ static void threads_turn(struct vcpu *v, bool waiting) {
         usb_slice(waiting);
     }
     window_close(v, waiting, taking);
-    if (!waiting && rest) {
+    // A turn while the guest waits counts too, for the share to hold as soon
+    // as the guest runs again.
+    if (rest) {
         uint64_t now = rdtsc();
         v->threads_after = now + (now - start) * THREADS_SHARE;
     }
@@ -504,15 +503,13 @@ void vcpu_before_entry(struct vcpu *v) {
     // A pause that an interrupt in a thread brought.
     service_pause(v);
     // The processor's timer brings the next turn of threads with work left on
-    // it, the boot processor running the USB stack and GPE methods: a guest
-    // idling in MWAIT may well not exit before then. A frame that the
-    // processor has a part left in goes on once the guest has had its turn.
+    // it, the boot processor running the USB stack and GPE methods, and any
+    // processor with a part left in the frame being drawn: a guest idling in
+    // MWAIT may well not exit before then. A turn that never came is due at
+    // once.
     v->threads_due = 0;
-    if (v->cpu->bsp && (acpi_working() || usb_working())) {
-        v->threads_due = v->threads_after;
-    }
-    if (vga_redrawing()) {
-        vcpu_exit_after_turn(v);
+    if ((v->cpu->bsp && (acpi_working() || usb_working())) || vga_redrawing()) {
+        v->threads_due = v->threads_after != 0 ? v->threads_after : rdtsc();
     }
     uint64_t modulation = atomic_load_explicit(&v->cpu->clock_modulation, memory_order_acquire);
     if (modulation != v->cpu->clock_modulation_set) {
