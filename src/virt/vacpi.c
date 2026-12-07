@@ -189,6 +189,7 @@
 #define FILTER_NONE 0
 #define FILTER_CST 1
 #define FILTER_CSD 2
+#define FILTER_BIF 3
 
 struct method {
     uacpi_namespace_node *node;
@@ -730,6 +731,8 @@ static bool uid_given(uacpi_namespace_node *device, uint32_t *uid) {
 
 static bool from_vista_on(uacpi_namespace_node *device);
 static void emit_sta_from_vista(struct aml *a, uacpi_namespace_node *sta);
+static bool child_named(uacpi_namespace_node *parent, const char *name);
+static uacpi_object *bif_for_guest(uacpi_object *bix);
 
 static bool emit_replaced(struct aml *a, uacpi_namespace_node *node, const char name[static 4]) {
     if (memcmp(name, "_PRW", 4) == 0) {
@@ -1216,6 +1219,17 @@ static void emit_method(
     size_t index = method_add(node, args);
     if (args <= CALL_ARGS) {
         emit_call_stub(a, name, index, args);
+        // A battery that has only ACPI 4.0's _BIX also gets the _BIF of ACPI
+        // 1.0, which operating systems before ACPI 4.0 read (ACPI 6.6,
+        // 10.2.2.2 and 10.2.2.3).
+        if (memcmp(name, "_BIX", 4) == 0 && args == 0 && !child_named(scope, "_BIF")) {
+            size_t bif = method_add(node, 0);
+            vacpi.methods[bif].filter = FILTER_BIF;
+            emit_call_stub(a, "_BIF", bif, 0);
+            const char *path = acpi_path(scope);
+            printf("%s has only _BIX: the guest gets a _BIF built from it too\n", path);
+            acpi_path_free(path);
+        }
         return;
     }
     aml_begin(a, AML_METHOD);
@@ -1255,9 +1269,23 @@ static void emit_name(struct aml *a, uacpi_namespace_node *node, const char name
         uacpi_object_unref(obj);
         return;
     }
+    uacpi_namespace_node *scope = uacpi_namespace_node_parent(node);
     aml_op(a, AML_NAME);
     emit_seg(a, name);
-    emit_data(a, obj, uacpi_namespace_node_parent(node));
+    emit_data(a, obj, scope);
+    // A battery's _BIX given as data, which its _BIF is built from too.
+    if (memcmp(name, "_BIX", 4) == 0 && !child_named(scope, "_BIF")) {
+        uacpi_object *bif = bif_for_guest(obj);
+        if (bif != NULL) {
+            aml_op(a, AML_NAME);
+            emit_seg(a, "_BIF");
+            emit_data(a, bif, scope);
+            uacpi_object_unref(bif);
+            const char *path = acpi_path(scope);
+            printf("%s has only _BIX: the guest gets a _BIF built from it too\n", path);
+            acpi_path_free(path);
+        }
+    }
     uacpi_object_unref(obj);
 }
 
@@ -4433,6 +4461,28 @@ static bool rebuildable(uacpi_object *obj, size_t depth) {
     }
 }
 
+// _BIF's fields, of a battery's _BIX, which has a revision ahead of them and
+// the cycle count, accuracy, and sampling and averaging times between them
+// (ACPI 6.6, 10.2.2.2 and 10.2.2.3).
+static const uint8_t bix_bif_fields[] = { 1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18, 19 };
+#define BIX_FIELDS 20
+
+// The _BIF built from a battery's _BIX, and an empty package in place of a
+// _BIX with too few fields.
+static uacpi_object *bif_for_guest(uacpi_object *bix) {
+    uacpi_object_array fields = { .objects = NULL, .count = 0 };
+    if (bix == NULL || uacpi_object_get_type(bix) != UACPI_OBJECT_PACKAGE
+     || uacpi_object_get_package(bix, &fields) != UACPI_STATUS_OK || fields.count < BIX_FIELDS) {
+        return empty_package();
+    }
+    uacpi_object *bif[ARRAY_COUNT(bix_bif_fields)];
+    for (size_t i = 0; i < ARRAY_COUNT(bix_bif_fields); i++) {
+        bif[i] = fields.objects[bix_bif_fields[i]];
+    }
+    uacpi_object_array array = { .objects = bif, .count = ARRAY_COUNT(bif) };
+    return uacpi_object_create_package(array);
+}
+
 // What the guest gets of a method's result: filtered as its method says, and
 // an empty package in place of one the guest cannot rebuild, which the log
 // shows once.
@@ -4442,6 +4492,8 @@ static uacpi_object *result_for_guest(struct method *m, uacpi_object *ret) {
         given = cst_for_guest(m, ret);
     } else if (m->filter == FILTER_CSD) {
         given = csd_for_guest(uacpi_namespace_node_parent(m->node), ret, NULL);
+    } else if (m->filter == FILTER_BIF) {
+        given = bif_for_guest(ret);
     }
     if (given != ret) {
         uacpi_object_unref(ret);
