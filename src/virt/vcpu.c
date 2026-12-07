@@ -25,6 +25,7 @@
 #include <hw/lapic.h>
 #include <lib/heap.h>
 #include <lib/log.h>
+#include <lib/printf.h>
 #include <lib/spinlock.h>
 #include <lib/time.h>
 #include <lib/util.h>
@@ -366,10 +367,17 @@ static void tick_return_check(struct vcpu *v) {
     }
 }
 
+// The microseconds of TSC ticks.
+static uint64_t ticks_us(uint64_t ticks) {
+    return mul_div(ticks, 1000000, time_tsc_hz());
+}
+
 // Reports, at most once a second for each CPU, an exit that kept the CPU from
 // the guest for longer than the hypervisor means to, as that delays its
-// interrupts.
-static void watchdog(struct vcpu *v) {
+// interrupts: the trapped port or emulated page it reached, and how much of
+// the time went to the threads' turn and to the hypervisor's timers, from
+// their TSC ticks.
+static void watchdog(struct vcpu *v, uint64_t turn_ticks, uint64_t timer_ticks) {
     struct cpu *cpu = v->cpu;
     uint64_t now = time_ns();
     uint64_t held = now - cpu->slice_start;
@@ -377,10 +385,20 @@ static void watchdog(struct vcpu *v) {
         return;
     }
     cpu->watchdog_next = now + WATCHDOG_REPORT_NS;
+    uint32_t reason = atomic_load_explicit(&v->last_exit, memory_order_relaxed);
+    uint64_t turn = ticks_us(turn_ticks);
+    uint64_t timers = ticks_us(timer_ticks);
+    char at[32] = "";
+    if (v->exit_at_port) {
+        snprintf(at, sizeof(at), " at port %#x", v->exit_port);
+    } else if (v->exit_at_page) {
+        snprintf(at, sizeof(at), " at %#llx", (unsigned long long)v->exit_gpa);
+    }
     printf(
-        "Exit %#x kept CPU %u from the guest for %llu.%03llu ms\n",
-        atomic_load_explicit(&v->last_exit, memory_order_relaxed), cpu->index,
-        (unsigned long long)(held / 1000000), (unsigned long long)(held / 1000 % 1000)
+        "Exit %#x%s kept CPU %u from the guest for %llu us, %llu of them in the threads' turn "
+        "and %llu in the hypervisor's timers\n",
+        reason, at, cpu->index, (unsigned long long)(held / 1000), (unsigned long long)turn,
+        (unsigned long long)timers
     );
 }
 
@@ -447,14 +465,15 @@ static struct cpu *idle_elsewhere(void) {
     return NULL;
 }
 
-// The threads' turn, in an interrupt window.
-static void threads_turn(struct vcpu *v, bool waiting) {
+// The threads' turn, in an interrupt window: the TSC ticks of the work that
+// shares the processor with the guest, for the watchdog.
+static uint64_t threads_turn(struct vcpu *v, bool waiting) {
     struct cpu *cpu = v->cpu;
     bool aml = acpi_working();
     bool usb = usb_working();
     bool draw = vga_redrawing();
     if (!aml && !usb && !draw) {
-        return;
+        return 0;
     }
     // What the guest waits on goes first, from a slice of its own, and runs
     // until it yields or an interrupt preempts it for the guest, as the guest
@@ -468,7 +487,7 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     }
     bool shared = waiting || (!cpu_slice_over() && rdtsc() >= v->threads_after);
     if (!aml_asked && !usb_asked && !shared) {
-        return;
+        return 0;
     }
     bool taking = window_open(v, waiting, true);
     if (usb_asked) {
@@ -513,10 +532,12 @@ static void threads_turn(struct vcpu *v, bool waiting) {
     window_close(v, waiting, taking);
     // A turn while the guest waits counts too, for the share to hold as soon
     // as the guest runs again.
-    if (rest) {
-        uint64_t now = rdtsc();
-        v->threads_after = now + (now - start) * THREADS_SHARE;
+    if (!rest) {
+        return 0;
     }
+    uint64_t now = rdtsc();
+    v->threads_after = now + (now - start) * THREADS_SHARE;
+    return now - start;
 }
 
 void vcpu_before_entry(struct vcpu *v) {
@@ -530,7 +551,7 @@ void vcpu_before_entry(struct vcpu *v) {
     profile_entry(v);
     service_pause(v);
     ferr_follow(v);
-    threads_turn(v, false);
+    uint64_t turn_ticks = threads_turn(v, false);
     // A pause that an interrupt in a thread brought.
     service_pause(v);
     // The processor's timer brings the next turn of threads with work left on
@@ -581,11 +602,14 @@ void vcpu_before_entry(struct vcpu *v) {
             nsvm_gpt_changed(v);
         }
     }
-    watchdog(v);
     tick_return_check(v);
+    uint64_t timer_ticks = 0;
     if (v->cpu->bsp) {
-        hv_timer_run();
+        timer_ticks = hv_timer_run();
     }
+    watchdog(v, turn_ticks, timer_ticks);
+    v->exit_at_port = false;
+    v->exit_at_page = false;
     vlapic_timer_program(v);
     cpu_slice_end();
     if (vlapic_post_changed(v)) {

@@ -82,11 +82,11 @@ uint64_t hv_timer_next(void) {
     return next;
 }
 
-void hv_timer_run(void) {
+uint64_t hv_timer_run(void) {
     uint64_t next = hv_timer_next();
     uint64_t now = rdtsc();
     if (next == 0 || next > now) {
-        return;
+        return 0;
     }
     for (size_t i = 0; i < timer_count; i++) {
         struct hv_timer *timer = timers[i];
@@ -104,4 +104,5 @@ void hv_timer_run(void) {
     }
     // Those it ran have no deadline now.
     atomic_store_explicit(&changed, true, memory_order_relaxed);
+    return rdtsc() - now;
 }

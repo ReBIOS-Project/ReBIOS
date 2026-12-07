@@ -1129,6 +1129,8 @@ static bool fault(struct vcpu *v, uintptr_t gpa, bool fetch) {
         return true;
     }
     profile_mmio(gpa);
+    v->exit_at_page = true;
+    v->exit_gpa = gpa;
     if (r == &absent) {
         static _Atomic(unsigned int) reported;
         if (atomic_fetch_add_explicit(&reported, 1, memory_order_relaxed) < ABSENT_REPORTS) {

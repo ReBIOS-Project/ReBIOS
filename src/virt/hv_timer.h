@@ -39,7 +39,7 @@ void hv_timer_set(struct hv_timer *timer, uint64_t tsc);
 void hv_timer_later(struct hv_timer *timer, uint64_t tsc);
 // On the boot processor, the earliest deadline, or 0.
 uint64_t hv_timer_next(void);
-// On the boot processor, calls those that are due.
-void hv_timer_run(void);
+// On the boot processor, calls those that are due: the TSC ticks they took.
+uint64_t hv_timer_run(void);
 
 #endif

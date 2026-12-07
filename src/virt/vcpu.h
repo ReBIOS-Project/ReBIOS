@@ -241,6 +241,12 @@ struct vcpu {
     // The last exit's VMX basic exit reason or SVM exit code, for panics,
     // which another processor's may tell.
     _Atomic(uint32_t) last_exit;
+    // What the exit being handled reached, for the watchdog: a trapped port,
+    // or an emulated page at a guest-physical address.
+    bool exit_at_port;
+    uint16_t exit_port;
+    bool exit_at_page;
+    uint64_t exit_gpa;
     // Whether it stopped for the machine to sleep.
     _Atomic(bool) parked;
     // What runs keep (virt/run.c).

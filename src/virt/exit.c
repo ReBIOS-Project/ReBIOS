@@ -317,8 +317,15 @@ static void port_access(struct vcpu *v, uint16_t port, size_t size, bool in, uin
     io_dispatch(v, port, size, in, value);
 }
 
-void exit_io(struct vcpu *v, uint16_t port, size_t size, bool in, uint32_t *value) {
+// The port an exit reached, for the profile and the watchdog.
+static void port_reached(struct vcpu *v, uint16_t port) {
     profile_io(port);
+    v->exit_at_port = true;
+    v->exit_port = port;
+}
+
+void exit_io(struct vcpu *v, uint16_t port, size_t size, bool in, uint32_t *value) {
+    port_reached(v, port);
     if (port == HYPERCALL_PORT && size == 1 && !in) {
         vcpu_io_access(v, port, size);
         if (!hypercall(v)) {
@@ -350,7 +357,7 @@ static const struct emulate_mem string_mem = {
 };
 
 void exit_string_io(struct vcpu *v, uint16_t port) {
-    profile_io(port);
+    port_reached(v, port);
     // One the hypervisor cannot read, as where another processor just changed
     // its mapping, runs again.
     struct insn insn;
