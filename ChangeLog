@@ -1,5 +1,64 @@
 2026-12-07  Mintsuki  <mintsuki@protonmail.com>
 
+    *** Release 0.14.4 ***
+
+    Noteworthy changes compared to the previous release, 0.14.3:
+
+    Bug fixes:
+        - Map the registers above the memory map that ReBIOS reaches as it
+          reaches them, rather than refusing them: the firmware's AML could
+          not read those it has there, such as an Intel B860 board's GPIO
+          and sideband registers, which its thermal zone and its PCIe ports'
+          power methods read (#46), and I/O APICs, a local APIC, PCI
+          configuration space, IOMMUs, and an HPET there were left out or not
+          reached. Addresses past the processor's physical address width are
+          refused, as Linux refuses them.
+        - Give a battery that the firmware describes with only ACPI 4.0's
+          _BIX the _BIF of ACPI 1.0 too, built from its _BIX: Windows 7, which
+          reads only _BIF, found no battery on such laptops.
+        - Keep the work that the OS does not wait on, the emulated VGA's
+          drawing among it, to 1% of a processor whose vCPU runs, where it
+          took 5%, and no longer let a frame being drawn go ahead of the OS:
+          the second processor that Windows NT 4.0 started could still be
+          finishing a frame past NT's wait for it, 10 to 18 ms under
+          emulation, and NT's setup then ended in a triple fault and a
+          restart, also with 0.14.2.
+        - With `save_log = efi`, save the log only on processors whose vCPUs
+          wait, where the boot processor saved it while its vCPU ran, holding
+          it for as long as the firmware took to write its flash. Where the
+          firmware writes its flash in System Management Mode, every
+          processor still waits for each save.
+
+    Miscellaneous:
+        - Run the work that may run anywhere on processors whose vCPUs wait
+          first: the emulated VGA's frames and their copy to the framebuffer,
+          the AML thread's work but for GPE methods, and the USB stack's but
+          for the disk transfers and sleep steps that the OS waits on. A
+          processor counts as busy as soon as its vCPU has something to run,
+          and its piece of drawing ends at the next line or row once an
+          interrupt waits for it. The emulated VGA draws within 3% of
+          0.14.3's speed with 2 and 4 processors under KVM; with a single
+          processor, which never waits for the OS, its screen updates less
+          often, as seen under TCG.
+        - Map only the pages of device registers above the memory map, 4 KiB
+          at a time but for each whole aligned 2 MiB or 1 GiB of them, where
+          each range took 2 MiB pages, and with them whatever else lay in
+          those 2 MiB.
+        - Log, for an exit that keeps a processor from the OS for more than
+          5 ms, the port or emulated page it reached and how much of that time
+          went to the threads' turn and to the hypervisor's timers, and look
+          for such exits after the timers have run too.
+        - Log each reset that the OS asks for, through the keyboard
+          controller, port 92h, or the reset control register at CF9h, with
+          the processor and the code address it came from, and whether that
+          processor ran a guest of its own.
+        - Build release binaries with GCC's link-time optimisation, with which
+          ReBIOS ran 13% fewer instructions for an exit of the OS with AMD's
+          SVM and 18% fewer with Intel's VMX, as measured for a port read
+          under emulation.
+
+2026-12-07  Mintsuki  <mintsuki@protonmail.com>
+
     *** Release 0.14.3 ***
 
     Noteworthy changes compared to the previous release, 0.14.2:
