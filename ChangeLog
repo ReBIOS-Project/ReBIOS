@@ -1,3 +1,61 @@
+2026-12-07  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 0.14.3 ***
+
+    Noteworthy changes compared to the previous release, 0.14.2:
+
+    Bug fixes:
+        - Use each processor's own performance counters, where ReBIOS took
+          the boot processor's for every processor's: on Intel's hybrid
+          processors, whose E-cores have fewer counters than their P-cores,
+          ReBIOS stopped with a host #GP after "Device DMA remapped", as it
+          started the processors, as on a Core Ultra 5 245K (#46).
+        - Measure each processor's local APIC timer on it, with that
+          processor's own TSC-deadline mode: on a processor without the
+          TSC-deadline mode of the boot processor, ReBIOS stopped with a host
+          #GP as it started that processor.
+        - Use each processor's own APIC virtualisation, posted interrupts,
+          x2APIC and IPI virtualisation, and APIC-timer virtualisation for its
+          vCPU: on a processor without one that the boot processor had, the
+          vCPU could not enter the OS once the OS started it. The OS's
+          accesses to its local APIC's page are virtualised, and AVIC runs,
+          only where every processor can.
+        - Give each vCPU its own processor's CPUID, MSRs, IA32_MISC_ENABLE
+          bits as the firmware set them, MONITOR and MWAIT, address bits in
+          the MTRRs, local APIC version, extended APIC space, and TSC-deadline
+          mode, and VMX capabilities or SVM features for the OS's own guests,
+          all read on that processor, rather than the boot processor's for
+          every vCPU's: a machine's processors may differ, as the cores of
+          Intel's hybrid processors do. A model's MSRs pass through only where
+          every processor has them.
+        - Read each processor's own VMX capabilities or SVM features for
+          ReBIOS's own use of them on it, and its own SIMD levels for drawing
+          the emulated VGA, and save the registers around the firmware's
+          runtime services in an area that fits any processor's.
+        - Stop as a processor starts, with a message naming its APIC ID,
+          where it cannot run the OS beside the others: where its VMX or SVM
+          cannot run it, where its local APIC has no x2APIC mode while the
+          others run in it, or the firmware left it in x2APIC mode while they
+          run in xAPIC mode, which took a host #GP or ran it in the wrong
+          mode, or where its physical addresses end below the OS's memory.
+        - Keep an interrupt that a device raises on an edge-triggered ISA
+          line while the OS masks every input of the 8259s, until the input
+          is unmasked, as an 8259 does: it was lost, so that Plan 9, which
+          masks them all around each of its BIOS calls, could have its disk
+          time out at boot.
+        - Stop reading past the end of ReBIOS's copy of AMD's event selects on
+          Intel's processors with more than 6 general performance counters
+          (the value read was not used).
+
+    Miscellaneous:
+        - Run fewer of ReBIOS's instructions at each exit: the 8259s'
+          accesses and interrupts, the rerouting of the interrupt lines after
+          them, the legacy ports' handlers, the local APICs' requests, the
+          copies of the VMCS and the VMCB, and the hypervisor's timers take
+          fewer, ReBIOS's per exit going from about 7,500 to about 2,100
+          under Nephrite's TCG with SVM, and from about 4,500 to about 1,800
+          with VMX, as counted over Plan 9's boot and benchmark.
+
 2026-12-05  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 0.14.2 ***
