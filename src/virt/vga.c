@@ -458,8 +458,9 @@ static struct {
     bool whole;
     size_t copy_rect;
     uint32_t copy_row;
-    // The processor that copies.
-    struct cpu *copier;
+    // The processor that copies, which hands the copy on where its vCPU runs
+    // while another's waits.
+    _Atomic(struct cpu *) copier;
     // The processors taking part.
     _Atomic(uint32_t) busy;
 } job;
@@ -3541,8 +3542,9 @@ static bool copy_on(const struct vga_draw_ops *ops, struct piece *p) {
 }
 
 // Whether this processor has a part in the frame left to take. A processor
-// that runs the guest leaves the frame to those whose vCPUs wait, if any do,
-// waking one where none is at it, as one that nothing woke may sit halted.
+// whose vCPU runs leaves the frame to those whose vCPUs wait, if any do,
+// waking one where none is at it, as one that nothing woke may sit halted, and
+// hands the copy on to one.
 static bool work_left(void) {
     switch (atomic_load_explicit(&job.step, memory_order_acquire)) {
         case STEP_DRAW: {
@@ -3559,7 +3561,16 @@ static bool work_left(void) {
             return idle == NULL;
         }
         case STEP_COPY: {
-            return this_cpu() == job.copier;
+            if (this_cpu() != atomic_load_explicit(&job.copier, memory_order_acquire)) {
+                return false;
+            }
+            struct cpu *idle = idle_this() ? NULL : idle_other();
+            if (idle != NULL) {
+                atomic_store_explicit(&job.copier, idle, memory_order_release);
+                vcpu_wake(idle);
+                return false;
+            }
+            return true;
         }
         default: {
             return false;
@@ -3604,7 +3615,7 @@ static void work_piece(void) {
         vcpu_serve_pause();
         uint32_t step = atomic_load_explicit(&job.step, memory_order_acquire);
         if (step == STEP_COPY) {
-            if (cpu == job.copier) {
+            if (cpu == atomic_load_explicit(&job.copier, memory_order_acquire)) {
                 done = copy_on(ops, &piece);
             }
             break;
@@ -3647,9 +3658,10 @@ static void work_piece(void) {
         uint32_t drawn = atomic_fetch_add_explicit(&job.draw_done, 1, memory_order_acq_rel) + 1;
         if (drawn == job.draw_chunks) {
             copy_ready();
-            job.copier = copier_pick();
+            struct cpu *copier = copier_pick();
+            atomic_store_explicit(&job.copier, copier, memory_order_release);
             atomic_store_explicit(&job.step, STEP_COPY, memory_order_release);
-            vcpu_wake(job.copier);
+            vcpu_wake(copier);
         }
     }
     simd_end();
