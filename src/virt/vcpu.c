@@ -586,6 +586,9 @@ void vcpu_kick(struct cpu *cpu) {
     if (v == NULL || atomic_load_explicit(&v->sipi, memory_order_acquire) == VCPU_SIPI_WAITING) {
         return;
     }
+    // Its vCPU has something to run, which leaves the processor no longer idle
+    // at once.
+    atomic_store_explicit(&cpu->idle, false, memory_order_seq_cst);
     vcpu_wake(cpu);
 }
 
@@ -636,12 +639,14 @@ void vcpu_wait(
         asm volatile ("stgi" ::: "memory");
     }
     atomic_store_explicit(&cpu->taking_interrupts, true, memory_order_relaxed);
-    atomic_store_explicit(&cpu->idle, true, memory_order_relaxed);
     vlapic_halt(v, true);
     for (;;) {
         // Each look at whether the wait ends starts a slice, so that the work
         // done meanwhile holds that up no longer than an exit holds the guest.
+        // The processor is idle again for each, as what made another count it
+        // out, ahead of the look, may not end the wait.
         cpu_slice_start();
+        atomic_store_explicit(&cpu->idle, true, memory_order_seq_cst);
         atomic_store_explicit(&cpu->kicked, false, memory_order_seq_cst);
         service_pause(v);
         tick_return_check(v);
@@ -1291,11 +1296,14 @@ void vcpu_wait_for_sipi(struct vcpu *v) {
         asm volatile ("stgi" ::: "memory");
     }
     atomic_store_explicit(&cpu->taking_interrupts, true, memory_order_relaxed);
-    atomic_store_explicit(&cpu->idle, true, memory_order_relaxed);
     atomic_store_explicit(&v->sipi, VCPU_SIPI_WAITING, memory_order_release);
     int32_t vector;
     for (;;) {
         cpu_slice_start();
+        // Idle for each look, unless an INIT came, which a start-up IPI is
+        // about to follow: then the processor waits for it alone.
+        bool starting = atomic_load_explicit(&v->starting, memory_order_seq_cst);
+        atomic_store_explicit(&cpu->idle, !starting, memory_order_seq_cst);
         atomic_store_explicit(&cpu->kicked, false, memory_order_seq_cst);
         if ((vector = atomic_load_explicit(&v->sipi, memory_order_seq_cst)) >= 0) {
             break;
@@ -1310,14 +1318,17 @@ void vcpu_wait_for_sipi(struct vcpu *v) {
         }
         vlapic_timer_program(v);
         // The processor draws while it waits, the guest not running it.
-        vga_refresh();
-        threads_turn(v, true);
+        if (!starting) {
+            vga_refresh();
+            threads_turn(v, true);
+        }
         // What interrupts brought while the threads ran, whose kick for a
         // start-up IPI would leave no trace for the halt.
-        if (atomic_load_explicit(&v->sipi, memory_order_seq_cst) >= 0) {
+        if (atomic_load_explicit(&v->sipi, memory_order_seq_cst) >= 0
+         || atomic_load_explicit(&v->starting, memory_order_seq_cst) != starting) {
             continue;
         }
-        if (vga_redrawing()) {
+        if (!starting && vga_redrawing()) {
             cpu_relax();
         } else {
             cpu_halt();
@@ -1356,6 +1367,7 @@ void vcpu_init_signal(struct vcpu *v) {
 }
 
 void vcpu_startup(struct vcpu *v, uint8_t vector) {
+    atomic_store_explicit(&v->starting, false, memory_order_relaxed);
     atomic_store_explicit(&v->sipi, VCPU_SIPI_RUNNING, memory_order_release);
     vcpu_set_real_mode(v, (uint16_t)vector << 8, 0);
 }

@@ -223,6 +223,9 @@ struct vcpu {
     // VCPU_SIPI_RUNNING, or else, where the processor cannot wait for one in
     // the guest, the vector of the one passed on to it.
     _Atomic(int32_t) sipi;
+    // Whether an INIT came, which a start-up IPI follows: the processor stays
+    // out of the idle ones until the vCPU next halts.
+    _Atomic(bool) starting;
     // The epoch of the last pause of the others' that the vCPU stayed out of
     // the guest for.
     _Atomic(uint64_t) paused_epoch;

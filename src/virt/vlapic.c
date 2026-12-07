@@ -1849,10 +1849,18 @@ static void deliver(struct vcpu *from, struct vcpu *to, uint32_t command) {
             break;
         }
         case ICR_DELIVERY_INIT: {
+            // A processor that a start-up IPI is about to follow stops being
+            // idle at once, ahead of any work it does meanwhile.
+            if (!to->cpu->bsp) {
+                atomic_store_explicit(&to->starting, true, memory_order_seq_cst);
+                atomic_store_explicit(&to->cpu->idle, false, memory_order_seq_cst);
+            }
             // The sender takes its own once done with the write that sent it.
             if (atomic_load_explicit(&to->sipi, memory_order_acquire) == VCPU_SIPI_RUNNING) {
                 atomic_store_explicit(&to->cpu->init_pending, true, memory_order_release);
                 vcpu_kick(to->cpu);
+            } else {
+                vcpu_wake(to->cpu);
             }
             break;
         }
@@ -1866,6 +1874,7 @@ static void deliver(struct vcpu *from, struct vcpu *to, uint32_t command) {
                 started = nvmx_sipi(to, vector);
             }
             if (started) {
+                atomic_store_explicit(&to->cpu->idle, false, memory_order_seq_cst);
                 vcpu_wake(to->cpu);
             }
             break;
