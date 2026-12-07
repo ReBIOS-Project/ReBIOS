@@ -157,6 +157,7 @@
 #define CPUID_7_EDX_ARCH_LBR ((uint32_t)1 << 19)
 #define CPUID_D_1_EAX_XSAVES ((uint32_t)1 << 3)
 #define CPUID_80000001_EDX_NX ((uint32_t)1 << 20)
+#define CPUID_80000001_EDX_PAGE1GB ((uint32_t)1 << 26)
 
 #define VECTOR_DB 1
 #define VECTOR_NMI 2

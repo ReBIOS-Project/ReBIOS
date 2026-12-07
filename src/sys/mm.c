@@ -155,19 +155,37 @@ static uint64_t *next_table(uint64_t *entry, void *(*alloc_table)(void)) {
     return table_of(*entry);
 }
 
-// 2 MiB pages, in the first 256 TiB.
+// CPUID 80000001h EDX bit 26 (SDM 325462-093 Vol. 2A, CPUID; APM 24594 rev.
+// 3.39, E.4.2).
+bool mm_gib_pages(void) {
+    return cpuid(0x80000000, 0).eax >= 0x80000001
+        && (cpuid(0x80000001, 0).edx & CPUID_80000001_EDX_PAGE1GB) != 0;
+}
+
+// In the first 256 TiB. Only the range's own pages are mapped, which may hold
+// nothing but registers: with 4 KiB pages, but for each whole 2 MiB and, with
+// 1 GiB pages, each whole 1 GiB of it, aligned, that one larger page maps, as
+// fewer entries then do. A page of any size that the map has already stays.
 bool mm_map_device_under(uint64_t *top, uintptr_t base, size_t size, void *(*alloc_table)(void)) {
-    uintptr_t end = align_up(base + size, TWO_MIB);
+    uintptr_t start = page_down(base);
+    uintptr_t end = page_up(base + size);
     if (end > (uint64_t)1 << 48) {
         return false;
     }
-    for (uintptr_t a = align_down(base, TWO_MIB); a < end; a += TWO_MIB) {
+    bool gib_pages = mm_gib_pages();
+    uintptr_t a = start;
+    while (a < end) {
         uint64_t *pdpt = next_table(&top[x86_level_index(a, 3)], alloc_table);
         if (pdpt == NULL) {
             return false;
         }
         uint64_t *pdpte = &pdpt[x86_level_index(a, 2)];
+        if ((*pdpte & PTE_P) == 0 && gib_pages && (a & (ONE_GIB - 1)) == 0
+         && end - a >= ONE_GIB) {
+            *pdpte = a | PTE_P | PTE_W | PTE_PS | PTE_PCD | PTE_PWT;
+        }
         if ((*pdpte & PTE_PS) != 0) {
+            a = align_down(a, ONE_GIB) + ONE_GIB;
             continue;
         }
         uint64_t *pd = next_table(pdpte, alloc_table);
@@ -175,9 +193,22 @@ bool mm_map_device_under(uint64_t *top, uintptr_t base, size_t size, void *(*all
             return false;
         }
         uint64_t *pde = &pd[x86_level_index(a, 1)];
-        if ((*pde & PTE_P) == 0) {
+        if ((*pde & PTE_P) == 0 && (a & (TWO_MIB - 1)) == 0 && end - a >= TWO_MIB) {
             *pde = a | PTE_P | PTE_W | PTE_PS | PTE_PCD | PTE_PWT;
         }
+        if ((*pde & PTE_PS) != 0) {
+            a = align_down(a, TWO_MIB) + TWO_MIB;
+            continue;
+        }
+        uint64_t *pt = next_table(pde, alloc_table);
+        if (pt == NULL) {
+            return false;
+        }
+        uint64_t *pte = &pt[x86_level_index(a, 0)];
+        if ((*pte & PTE_P) == 0) {
+            *pte = a | PTE_P | PTE_W | PTE_PCD | PTE_PWT;
+        }
+        a += PAGE_SIZE;
     }
     return true;
 }

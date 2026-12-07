@@ -28,8 +28,7 @@
 #include <sys/x86.h>
 
 uintptr_t paging_build_identity_map(uintptr_t *map_top, size_t *pages) {
-    bool huge_pages = cpuid(0x80000000, 0).eax >= 0x80000001
-                   && (cpuid(0x80000001, 0).edx & ((uint32_t)1 << 26)) != 0;
+    bool huge_pages = mm_gib_pages();
 
     uintptr_t top = align_up(*map_top, ONE_GIB);
     size_t gib_count = top / ONE_GIB;
