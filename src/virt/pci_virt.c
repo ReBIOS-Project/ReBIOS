@@ -2381,6 +2381,7 @@ static void rst_cnt_access(bool in, uint32_t *value) {
     if ((old & RST_CNT_RST_CPU) != 0 || (now & RST_CNT_RST_CPU) == 0) {
         return;
     }
+    vcpu_log_reset("the reset control register at CF9h");
     if ((now & RST_CNT_SYS_RST) != 0) {
         power_reset((now & RST_CNT_FULL_RST) == 0);
     }

@@ -679,6 +679,21 @@ void vcpu_wake(struct cpu *cpu) {
     }
 }
 
+void vcpu_log_reset(const char *how) {
+    struct cpu *cpu = this_cpu();
+    struct vcpu *v = cpu->vcpu;
+    if (v == NULL) {
+        printf("The guest resets the machine through %s\n", how);
+        return;
+    }
+    bool nested = nvmx_in_l2(v) || nsvm_in_l2(v);
+    printf(
+        "The guest resets the machine through %s, from CPU %u at %04x:%llx%s\n",
+        how, cpu->index, vcpu_seg_selector(v, VCPU_SEG_CS), (unsigned long long)vcpu_rip(v),
+        nested ? ", which runs a guest of its own" : ""
+    );
+}
+
 void vcpu_init_all(void) {
     for (size_t i = 0; i < smp_cpu_count(); i++) {
         struct cpu *cpu = smp_cpu(i);

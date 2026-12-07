@@ -286,6 +286,9 @@ void vcpu_wake_idle(void);
 // INIT# from the chipset, which reaches every processor, as an INIT IPI does,
 // and leaves one that waits for a start-up IPI waiting.
 void vcpu_init_all(void);
+// Logs that the guest resets the machine through how, from this processor's
+// vCPU, where its code was and whether it ran a guest of its own.
+void vcpu_log_reset(const char *how);
 
 // Waits in the hypervisor, taking interrupts, until ends() holds: halted, or
 // in idle() where given, or spinning where nothing would interrupt the halt in

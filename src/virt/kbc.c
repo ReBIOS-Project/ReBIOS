@@ -894,6 +894,7 @@ static void aux_command(uint8_t byte) {
 
 static void reset_line(bool high) {
     if (!high && rcin_high) {
+        vcpu_log_reset("the keyboard controller's reset line");
         vcpu_init_all();
     }
     rcin_high = high;

@@ -73,6 +73,7 @@ static void system_control_a(
         // datasheet 319973-003, 13.7.3).
         if ((old & INIT_NOW) == 0 && (written & INIT_NOW) != 0) {
             system_control |= A20_BIT;
+            vcpu_log_reset("port 92h's INIT_NOW");
             vcpu_init_all();
         }
         update_gate();
