@@ -40,8 +40,6 @@ struct found_rom {
     size_t size;
 };
 
-static struct efi_guid pci_io_guid = EFI_PCI_IO_PROTOCOL_GUID;
-
 // The PCI I/O handle and protocol of each function whose legacy image is kept.
 static efi_handle rom_handles[HANDOFF_MAX_PCI_ROMS];
 static struct efi_pci_io_protocol *rom_ios[HANDOFF_MAX_PCI_ROMS];
@@ -155,23 +153,6 @@ void oprom_collect(void) {
     efi_bs->free_pool(devices);
 }
 
-// Whether a driver manages the function, which its Start() opens the PCI I/O
-// protocol by driver for (UEFI 2.11, 7.3, OpenProtocol()).
-static bool driven(efi_handle handle) {
-    struct efi_open_protocol_information_entry *entries;
-    size_t count;
-    efi_status status = efi_bs->open_protocol_information(handle, &pci_io_guid, &entries, &count);
-    if (status != EFI_SUCCESS) {
-        return false;
-    }
-    bool by_driver = false;
-    for (size_t i = 0; i < count; i++) {
-        by_driver = by_driver || (entries[i].attributes & EFI_OPEN_PROTOCOL_BY_DRIVER) != 0;
-    }
-    efi_bs->free_pool(entries);
-    return by_driver;
-}
-
 void oprom_exit_boot_services(void) {
     if (loader_handoff->pci_rom_count != 0
      && efi_bs->hdr.revision < EFI_1_10_SYSTEM_TABLE_REVISION) {
@@ -181,7 +162,7 @@ void oprom_exit_boot_services(void) {
     for (size_t i = 0; i < loader_handoff->pci_rom_count; i++) {
         struct handoff_pci_address address = loader_handoff->pci_roms[i].address;
         struct efi_pci_io_protocol *io = rom_ios[i];
-        if (!driven(rom_handles[i])) {
+        if (!pci_io_driven(rom_handles[i])) {
             continue;
         }
         uint64_t attributes;
@@ -194,7 +175,7 @@ void oprom_exit_boot_services(void) {
         // where the driver stopped at its children's Stop(), so a driver left
         // holding the function is what tells.
         status = efi_bs->disconnect_controller(rom_handles[i], NULL, NULL);
-        if (driven(rom_handles[i])) {
+        if (pci_io_driven(rom_handles[i])) {
             printf(
                 "Cannot stop the UEFI driver of " HANDOFF_PCI_ADDRESS_FMT ", status %#llx, so "
                 "its legacy ROM finds the device as that driver has it\n",

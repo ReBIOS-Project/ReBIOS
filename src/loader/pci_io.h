@@ -61,4 +61,8 @@ void pci_io_enable_device(const struct pci_io_device *dev);
 // card's own bridges do.
 bool pci_io_device_in_slot(const struct pci_io_device *dev);
 
+// Whether a driver manages the function, which its Start() opens the PCI I/O
+// protocol by driver for (UEFI 2.11, 7.3, OpenProtocol()).
+bool pci_io_driven(efi_handle handle);
+
 #endif

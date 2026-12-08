@@ -222,6 +222,21 @@ bool pci_io_device_in_slot(const struct pci_io_device *dev) {
     return slot;
 }
 
+bool pci_io_driven(efi_handle handle) {
+    struct efi_open_protocol_information_entry *entries;
+    size_t count;
+    efi_status status = efi_bs->open_protocol_information(handle, &pci_io_guid, &entries, &count);
+    if (status != EFI_SUCCESS) {
+        return false;
+    }
+    bool by_driver = false;
+    for (size_t i = 0; i < count; i++) {
+        by_driver = by_driver || (entries[i].attributes & EFI_OPEN_PROTOCOL_BY_DRIVER) != 0;
+    }
+    efi_bs->free_pool(entries);
+    return by_driver;
+}
+
 // The upstream bridge of a function, or NULL.
 static const struct pci_io_device *upstream_bridge(
     const struct pci_io_device *devices,

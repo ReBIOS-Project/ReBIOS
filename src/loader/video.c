@@ -859,10 +859,11 @@ void video_exit_boot_services(void) {
         return;
     }
 
-    // What draws through the graphics output stops, the graphics driver itself
-    // staying bound to its device, which a driver stopped can turn off: the
-    // graphics output's own handle is the one disconnected, which is a child
-    // of the device's where the driver makes one.
+    // What draws through the graphics output stops, through the output's own
+    // handle, a child of the device's where the driver makes one, and then the
+    // graphics driver itself, as do those of the other cards whose legacy ROMs
+    // run (oprom_exit_boot_services()): a GK208's VBIOS waits 85 s on the
+    // device as a driver left bound to it keeps it.
     efi_handle gop = NULL;
     efi_handle *handles = efi_glue_locate_handles(&gop_guid, &count);
     for (size_t i = 0; i < count && !driven; i++) {
@@ -891,8 +892,7 @@ void video_exit_boot_services(void) {
         return;
     }
 
-    // Where the graphics output is the device's own handle, the driver stops,
-    // and a stopped driver restores the attributes the device had before it
+    // A stopped driver restores the attributes the device had before it
     // started, and a VGA controller starts with its decoding off.
     uint64_t attributes;
     efi_status status = dev.io->attributes(
@@ -911,6 +911,25 @@ void video_exit_boot_services(void) {
             HANDOFF_PCI_ADDRESS_ARGS(dev.address), (unsigned long long)status
         );
         return;
+    }
+    // EDK II returns EFI_NOT_FOUND where no Stop() reported success, as where
+    // the driver stopped at its children's Stop(), so a driver left holding
+    // the device is what tells.
+    if (pci_io_driven(dev.handle)) {
+        status = efi_bs->disconnect_controller(dev.handle, NULL, NULL);
+        if (pci_io_driven(dev.handle)) {
+            printf(
+                "Cannot stop the UEFI driver of " HANDOFF_PCI_ADDRESS_FMT ", status %#llx, so "
+                "its VBIOS finds the device as that driver has it\n",
+                HANDOFF_PCI_ADDRESS_ARGS(dev.address), (unsigned long long)status
+            );
+        } else {
+            printf(
+                "PCI " HANDOFF_PCI_ADDRESS_FMT ": its UEFI driver stopped, before its VBIOS "
+                "runs\n",
+                HANDOFF_PCI_ADDRESS_ARGS(dev.address)
+            );
+        }
     }
     if (attributes != 0) {
         status = dev.io->attributes(
