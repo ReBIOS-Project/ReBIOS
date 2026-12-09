@@ -41,6 +41,20 @@
 #define VARIABLES_MAX 0x1000000
 #define ATTRIBUTES \
     (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS)
+// QueryVariableInfo() came with UEFI 2.0, and older firmware's table ends
+// before it.
+#define QUERY_VARIABLE_INFO_END \
+    (offsetof(struct efi_runtime_services, query_variable_info) + sizeof(efi_query_variable_info))
+// Linux 7.3 keeps at least this much of the variable store free, a figure from
+// Samsung, some of whose machines stop starting with less
+// (arch/x86/platform/efi/quirks.c, efi_query_variable_store()).
+#define STORE_RESERVE 5120
+// More than the store has room for once dummies filled it down to
+// STORE_RESERVE, as only the room that collecting its garbage gives takes it.
+#define COLLECTING_SIZE (STORE_RESERVE + 1024)
+#define DUMMIES_MAX 1000
+// A dummy's name in UTF-16 characters, its NUL included.
+#define DUMMY_NAME_LEN 16
 
 static uint16_t old_variable[] = HANDOFF_LOG_VARIABLE;
 static uint16_t old_end_variable[] = HANDOFF_LOG_END_VARIABLE;
@@ -396,6 +410,102 @@ static bool variable_delete(uint16_t *name) {
         && efi_rt->set_variable(name, &guid, ATTRIBUTES, 0, NULL) == EFI_SUCCESS;
 }
 
+// A dummy's name, ReBIOSDummy and its number in 4 decimal digits, as a log
+// part's is (handoff.h).
+static void dummy_name(uint16_t name[static DUMMY_NAME_LEN], size_t number) {
+    static const uint16_t base[] = u"ReBIOSDummy";
+    size_t len = ARRAY_COUNT(base) - 1;
+    for (size_t i = 0; i < len; i++) {
+        name[i] = base[i];
+    }
+    for (size_t i = 4; i-- > 0; ) {
+        name[len + i] = (uint16_t)(u'0' + number % 10);
+        number /= 10;
+    }
+    name[len + 4] = 0;
+}
+
+// The store's room for a variable of ReBIOS's, as the firmware gives it before
+// ExitBootServices(): room that collecting its garbage would give included.
+static bool store_room(uint64_t *remaining, uint64_t *max_size) {
+    uint64_t storage;
+    return efi_rt->hdr.revision >= EFI_2_00_SYSTEM_TABLE_REVISION
+        && efi_rt->hdr.header_size >= QUERY_VARIABLE_INFO_END
+        && efi_rt->query_variable_info(ATTRIBUTES, &storage, remaining, max_size) == EFI_SUCCESS;
+}
+
+// The deleted log's variables keep their room taken until the firmware
+// collects the store's garbage, which EDK II does before ExitBootServices()
+// alone, for a write that does not fit, only where it fits once collected,
+// keeping it (edk2-stable202611, MdeModulePkg/Universal/Variable/RuntimeDxe/
+// Variable.c, UpdateVariable() and Reclaim()). So dummies fill the store down
+// to STORE_RESERVE, collecting the garbage where it is in their way, then go,
+// and one that only collected room takes has them collected too, and goes.
+static void collect_garbage(void) {
+    uint64_t remaining, max_size;
+    uint16_t name[DUMMY_NAME_LEN];
+    void *data;
+    if (!store_room(&remaining, &max_size)) {
+        printf("The firmware does not say how much room its variable store has for the log\n");
+        return;
+    }
+    if (max_size < sizeof(name) + COLLECTING_SIZE
+     || remaining < STORE_RESERVE + sizeof(name) + COLLECTING_SIZE) {
+        return;
+    }
+    if (efi_bs->allocate_pool(EFI_LOADER_DATA, (size_t)max_size, &data) != EFI_SUCCESS) {
+        printf("No memory to have the firmware collect its variable store's garbage\n");
+        return;
+    }
+    memset(data, 0, (size_t)max_size);
+    size_t dummies = 0;
+    efi_status status = EFI_SUCCESS;
+    while (dummies < DUMMIES_MAX && store_room(&remaining, &max_size)
+        && remaining > STORE_RESERVE + sizeof(name) && max_size > sizeof(name)) {
+        uint64_t size = remaining - STORE_RESERVE - sizeof(name);
+        if (size > max_size - sizeof(name)) {
+            size = max_size - sizeof(name);
+        }
+        dummy_name(name, dummies);
+        status = efi_rt->set_variable(name, &guid, ATTRIBUTES, (size_t)size, data);
+        if (status != EFI_SUCCESS) {
+            break;
+        }
+        dummies++;
+    }
+    for (size_t i = 0; i < dummies; i++) {
+        dummy_name(name, i);
+        efi_rt->set_variable(name, &guid, ATTRIBUTES, 0, NULL);
+    }
+    if (dummies != 0) {
+        dummy_name(name, 0);
+        status = efi_rt->set_variable(name, &guid, ATTRIBUTES, COLLECTING_SIZE, data);
+        if (status == EFI_SUCCESS) {
+            efi_rt->set_variable(name, &guid, ATTRIBUTES, 0, NULL);
+        }
+    }
+    efi_bs->free_pool(data);
+    if (dummies == 0) {
+        printf(
+            "The firmware's variable store keeps its garbage, as the firmware refuses dummy "
+            "variables, status %#llx\n",
+            (unsigned long long)status
+        );
+    } else if (status != EFI_SUCCESS) {
+        printf(
+            "The firmware's variable store keeps its garbage, as the firmware took %zu dummy "
+            "variables and then refused the one that only collected room fits, status %#llx\n",
+            dummies, (unsigned long long)status
+        );
+    } else {
+        printf(
+            "Had the firmware collect its variable store's garbage for the log, through %zu "
+            "dummy variables\n",
+            dummies
+        );
+    }
+}
+
 void last_log_delete_variables(void) {
     size_t deleted = 0;
     deleted += variable_delete(old_variable) ? 1 : 0;
@@ -411,5 +521,8 @@ void last_log_delete_variables(void) {
     }
     if (deleted != 0) {
         printf("Deleted %zu EFI variables that an earlier start kept its log in\n", deleted);
+    }
+    if (deleted != 0 && config.save_log == HANDOFF_SAVE_LOG_EFI) {
+        collect_garbage();
     }
 }

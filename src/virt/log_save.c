@@ -51,8 +51,10 @@
 // (edk2-stable202611, MdeModulePkg/Universal/Variable/RuntimeDxe/Variable.c,
 // Reclaim()): EDK2's before ExitBootServices() alone, and others also where a
 // write does not fit, as Linux 7.3 has them do
-// (arch/x86/platform/efi/quirks.c, efi_query_variable_store()). Only the last
-// save asks for that, and the others stop where too little room is left.
+// (arch/x86/platform/efi/quirks.c, efi_query_variable_store()). The loader
+// asks for that at each start that deleted an earlier start's log
+// (loader/last_log.c), and here only the last save asks for it, the others
+// stopping where too little room is left.
 #define SAVE_INTERVAL_S 10
 #define SAVE_LIMIT 360
 // Room in the store that the others leave for the last save.
