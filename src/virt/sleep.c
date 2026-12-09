@@ -230,7 +230,17 @@ static void enter(struct vcpu *v) {
         // transactions with the embedded controller take no lock among
         // ReBIOS's own.
         acpi_work_wait();
+        // A _PTS that fails stops nothing, as Linux 7.3 ignores what the
+        // preparation returns (acpi_sleep_prepare()); a missing \_S3 leaves no
+        // sleep type to enter.
         status = uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S3);
+        if (status != UACPI_STATUS_OK) {
+            printf(
+                "Preparing for ACPI S3 failed, entering it all the same: %s\n",
+                uacpi_status_to_string(status)
+            );
+            status = UACPI_STATUS_OK;
+        }
     }
     bool frozen = status == UACPI_STATUS_OK;
     if (frozen) {
