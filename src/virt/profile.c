@@ -239,7 +239,7 @@ static void report(uint64_t elapsed_ns) {
             name = vmx_names[top[i].slot];
         }
         printf(
-            "Profile:   %-20s %#5x %8llu/s %6llu us each\n",
+            "Profile:   %-20s 0x%03x %8llu/s %6llu us each\n",
             name != NULL ? name : "?",
             top[i].slot,
             (unsigned long long)(top[i].exits * 1000 / (ms != 0 ? ms : 1)),
@@ -271,7 +271,7 @@ static void report(uint64_t elapsed_ns) {
             break;
         }
         printf(
-            "Profile:   port %#06x %8llu/s\n",
+            "Profile:   port 0x%04x %8llu/s\n",
             best, (unsigned long long)most * 1000 / (ms != 0 ? ms : 1)
         );
         ports_before[best] = ports[best];
