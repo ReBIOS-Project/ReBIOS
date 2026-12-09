@@ -69,73 +69,53 @@ static struct page_count pages[PAGES];
 static uint64_t hypercalls[HYPERCALLS];
 static uint64_t hypercalls_before[HYPERCALLS];
 static const char *hypercall_names[HYPERCALLS] = {
-    "debug output", "CSM return", "reset", "call32 init", "call32 enter",
-    "call32 return"
+    "debug output", "CSM return", "reset", "call32 init", "call32 enter", "call32 return",
+    "USB disk", "PnP nodes"
 };
 static uint64_t last_report;
 
+// VMX's basic exit reasons (SDM 325462-093 Vol. 3D, Table C-1).
 static const char *vmx_names[] = {
-    [0] = "exception or NMI", [1] = "interrupt", [2] = "triple fault",
-    [3] = "INIT", [4] = "SIPI", [7] = "interrupt window", [8] = "NMI window",
-    [9] = "task switch", [10] = "CPUID", [12] = "HLT", [18] = "VMCALL",
-    [19] = "VMCLEAR", [20] = "VMLAUNCH", [21] = "VMPTRLD", [22] = "VMPTRST",
-    [23] = "VMREAD", [24] = "VMRESUME", [25] = "VMWRITE", [26] = "VMXOFF",
-    [27] = "VMXON", [28] = "CR access", [30] = "I/O", [31] = "RDMSR",
-    [32] = "WRMSR", [36] = "MWAIT", [37] = "monitor trap", [39] = "MONITOR",
-    [43] = "TPR below threshold",
-    [44] = "APIC access", [45] = "EOI", [48] = "EPT violation",
-    [49] = "EPT misconfiguration", [50] = "INVEPT", [52] = "preemption timer",
-    [53] = "INVVPID", [55] = "XSETBV", [56] = "APIC write"
+    [0] = "exception or NMI", [1] = "interrupt", [2] = "triple fault", [3] = "INIT",
+    [4] = "SIPI", [5] = "I/O SMI", [6] = "other SMI", [7] = "interrupt window",
+    [8] = "NMI window", [9] = "task switch", [10] = "CPUID", [11] = "GETSEC", [12] = "HLT",
+    [13] = "INVD", [14] = "INVLPG", [15] = "RDPMC", [16] = "RDTSC", [17] = "RSM",
+    [18] = "VMCALL", [19] = "VMCLEAR", [20] = "VMLAUNCH", [21] = "VMPTRLD", [22] = "VMPTRST",
+    [23] = "VMREAD", [24] = "VMRESUME", [25] = "VMWRITE", [26] = "VMXOFF", [27] = "VMXON",
+    [28] = "CR access", [29] = "MOV DR", [30] = "I/O", [31] = "RDMSR", [32] = "WRMSR",
+    [33] = "invalid guest state", [34] = "MSR loading", [36] = "MWAIT", [37] = "monitor trap",
+    [39] = "MONITOR", [40] = "PAUSE", [41] = "machine check", [43] = "TPR below threshold",
+    [44] = "APIC access", [45] = "EOI", [46] = "GDTR or IDTR access",
+    [47] = "LDTR or TR access", [48] = "EPT violation", [49] = "EPT misconfiguration",
+    [50] = "INVEPT", [51] = "RDTSCP", [52] = "preemption timer", [53] = "INVVPID",
+    [54] = "WBINVD", [55] = "XSETBV", [56] = "APIC write", [57] = "RDRAND", [58] = "INVPCID",
+    [59] = "VMFUNC", [60] = "ENCLS", [61] = "RDSEED", [62] = "PML full", [63] = "XSAVES",
+    [64] = "XRSTORS", [65] = "PCONFIG", [66] = "SPP", [67] = "UMWAIT", [68] = "TPAUSE",
+    [69] = "LOADIWKEY", [70] = "ENCLV", [72] = "ENQCMD PASID", [73] = "ENQCMDS PASID",
+    [74] = "bus lock", [75] = "instruction timeout", [76] = "SEAMCALL", [77] = "TDCALL",
+    [78] = "RDMSRLIST", [79] = "WRMSRLIST", [80] = "URDMSR", [81] = "UWRMSR",
+    [84] = "RDMSR immediate", [85] = "WRMSRNS immediate"
+};
+
+// SVM's exit codes (APM 24593 rev. 3.46, Appendix C), those from 400h at 100h
+// on, as slot_of() puts them.
+static const char *const svm_names[] = {
+    [0x00] = "CR0 read", [0x10] = "CR0 write", [0x14] = "CR4 write", [0x60] = "interrupt",
+    [0x61] = "NMI", [0x64] = "virtual interrupt", [0x65] = "CR0 selective write",
+    [0x72] = "CPUID", [0x76] = "INVD", [0x78] = "HLT", [0x7a] = "INVLPGA", [0x7b] = "I/O",
+    [0x7c] = "MSR", [0x7d] = "task switch", [0x7f] = "shutdown", [0x80] = "VMRUN",
+    [0x81] = "VMMCALL", [0x82] = "VMLOAD", [0x83] = "VMSAVE", [0x84] = "STGI",
+    [0x85] = "CLGI", [0x86] = "SKINIT", [0x8a] = "MONITOR", [0x8b] = "MWAIT",
+    [0x8d] = "XSETBV", [0xa0] = "INVLPGB", [0xa1] = "illegal INVLPGB", [0xa4] = "TLBSYNC",
+    [0xa6] = "idle HLT", [0x100] = "nested page fault", [0x101] = "AVIC IPI",
+    [0x102] = "AVIC access", [0x107] = "PML full"
 };
 
 static const char *svm_name(unsigned int slot) {
-    switch (slot) {
-        case 0x60: {
-            return "interrupt";
-        }
-        case 0x61: {
-            return "NMI";
-        }
-        case 0x64: {
-            return "virtual interrupt";
-        }
-        case 0x72: {
-            return "CPUID";
-        }
-        case 0x78: {
-            return "HLT";
-        }
-        case 0x7b: {
-            return "I/O";
-        }
-        case 0x7c: {
-            return "MSR";
-        }
-        case 0x8a: {
-            return "MONITOR";
-        }
-        case 0x8b: {
-            return "MWAIT";
-        }
-        case 0x81: {
-            return "VMMCALL";
-        }
-        case 0x100: {
-            return "nested page fault";
-        }
-        case 0x101: {
-            return "AVIC IPI";
-        }
-        case 0x102: {
-            return "AVIC access";
-        }
-        default: {
-            if (slot >= 0x40 && slot < 0x60) {
-                return "exception";
-            }
-            return NULL;
-        }
+    if (slot >= 0x40 && slot < 0x60) {
+        return "exception";
     }
+    return slot < ARRAY_COUNT(svm_names) ? svm_names[slot] : NULL;
 }
 
 static unsigned int slot_of(uint32_t reason) {
