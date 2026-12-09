@@ -149,9 +149,13 @@
 // guest has none, and SmmLock's writes ignored, as locked ones are. The guest
 // may change core performance boost, the instructions retired counter, and
 // machine check status writes, which Linux 7.3's machine check code turns on
-// (arch/x86/kernel/cpu/mce/amd.c).
+// (arch/x86/kernel/cpu/mce/amd.c), and IGNNE port emulation, which Hyper-V's
+// hypervisor turns on: that bit is the vCPU's own, at first as the firmware
+// left it on the vCPU's processor, since the hypervisor emulates port F0h's
+// IGNNE# whatever it holds (ferr.c).
 #define MSR_AMD_HWCR 0xc0010015
 #define HWCR_SMM_LOCK ((uint32_t)1 << 0)
+#define HWCR_IGNNE_EM ((uint32_t)1 << 8)
 #define HWCR_MC_STATUS_WR_EN ((uint32_t)1 << 18)
 #define HWCR_CPB_DIS ((uint32_t)1 << 25)
 #define HWCR_IR_PERF_EN ((uint32_t)1 << 30)
@@ -808,6 +812,8 @@ void msr_vcpu_init(struct vcpu *v) {
                 wrmsr_safe(msr, amd_perf_hardware(v, v->amd_perf_evt_sel[i]));
             }
         }
+        uint64_t hwcr;
+        v->hwcr_ignne_em = rdmsr_safe(MSR_AMD_HWCR, &hwcr) && (hwcr & HWCR_IGNNE_EM) != 0;
         // From the processor the vCPU is created on, which is its own.
         v->amd_cpuid_present = 0;
         for (size_t i = 0; i < 4; i++) {
@@ -1012,8 +1018,10 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
                 return false;
             }
             *fault = !rdmsr_safe(msr, value);
-            *value = (*value & ~HWCR_CPUID_USER_DIS) | HWCR_SMM_LOCK
-                   | (v->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0);
+            *value = (*value & ~(HWCR_CPUID_USER_DIS | HWCR_IGNNE_EM))
+                   | HWCR_SMM_LOCK
+                   | (v->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0)
+                   | (v->hwcr_ignne_em ? HWCR_IGNNE_EM : 0);
             return true;
         }
         case MSR_IA32_PERF_GLOBAL_CTRL: {
@@ -1193,12 +1201,13 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
                 return false;
             }
             uint64_t hardware;
-            uint64_t fixed = ~(uint64_t)(HWCR_GUEST | HWCR_SMM_LOCK)
+            uint64_t fixed = ~(uint64_t)(HWCR_GUEST | HWCR_SMM_LOCK | HWCR_IGNNE_EM)
                            & ~(caps->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0);
             *fault = !rdmsr_safe(msr, &hardware) || ((value ^ hardware) & fixed) != 0
                   || !wrmsr_safe(msr, (hardware & ~(uint64_t)HWCR_GUEST) | (value & HWCR_GUEST));
             if (!*fault) {
                 v->cpuid_faulting = (value & HWCR_CPUID_USER_DIS) != 0;
+                v->hwcr_ignne_em = (value & HWCR_IGNNE_EM) != 0;
             }
             return true;
         }
