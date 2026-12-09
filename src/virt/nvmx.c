@@ -52,7 +52,6 @@
 // indicator where the processor's do (SDM 325462-093 Vol. 3C, 27.2), then
 // ReBIOS's own: the launch state, and the fields in the order of the table
 // below. Software is not to read or write them otherwise.
-#define VMCS12_REVISION ((uint32_t)0x52424e56)
 #define VMCS12_SHADOW ((uint32_t)1 << 31)
 #define VMCS12_LAUNCHED 8
 #define VMCS12_FIELDS 16
@@ -285,6 +284,9 @@ static _Atomic(size_t) vmxon_count;
 // processor's, so that the guest's controls are the processor's to take. Each
 // processor has its own, as a hybrid processor's cores may differ.
 struct nvmx_caps {
+    // The processor's VMCS revision identifier, which the guest's VMCSs take
+    // (SDM 325462-093 Vol. 3D, A.1).
+    uint32_t revision;
     uint64_t cap_basic;
     // The secondary VM-exit controls the guest may set.
     uint64_t cap_exit2;
@@ -373,10 +375,12 @@ static unsigned int ept02_budget;
    | ENTRY_LOAD_PERF_GLOBAL_CTRL | ENTRY_LOAD_UINV | ENTRY_LOAD_CET_STATE | ENTRY_LOAD_LBR_CTL \
    | ENTRY_LOAD_PKRS | ENTRY_LOAD_FRED | ENTRY_LOAD_SPEC_CTRL | ENTRY_DEFAULT1)
 
-// IA32_VMX_BASIC (SDM 325462-093 Vol. 3D, A.1): the VMCS size, write-back
-// memory, the information of INS and OUTS exits, the TRUE capability MSRs,
-// whether exceptions can be injected without their error codes, and the
-// nested-exception support that comes with FRED.
+// IA32_VMX_BASIC (SDM 325462-093 Vol. 3D, A.1): the processor's VMCS revision
+// identifier, the size of ReBIOS's VMCSs, write-back memory, the information
+// of INS and OUTS exits, the TRUE capability MSRs, whether exceptions can be
+// injected without their error codes, and the nested-exception support that
+// comes with FRED.
+#define BASIC_REVISION ((uint64_t)0x7fffffff)
 #define BASIC_SIZE_SHIFT 32
 #define BASIC_MEMTYPE_WB ((uint64_t)6 << 50)
 #define BASIC_INS_OUTS ((uint64_t)1 << 54)
@@ -460,7 +464,8 @@ void nvmx_cpu_init(struct cpu *cpu) {
     c->apx_info = (cpuid_xcr0_allowed() & XCR0_APX) != 0;
 
     uint64_t basic = vmx_capability(MSR_IA32_VMX_BASIC);
-    c->cap_basic = VMCS12_REVISION | (uint64_t)VMCS12_SIZE << BASIC_SIZE_SHIFT | BASIC_MEMTYPE_WB
+    c->revision = (uint32_t)(basic & BASIC_REVISION);
+    c->cap_basic = c->revision | (uint64_t)VMCS12_SIZE << BASIC_SIZE_SHIFT | BASIC_MEMTYPE_WB
                  | BASIC_INS_OUTS | BASIC_TRUE_CONTROLS | (basic & BASIC_NO_ERROR_CODE);
     if (vmx_fred_switched()) {
         c->cap_basic |= basic & BASIC_NESTED_EXCEPTION;
@@ -974,7 +979,7 @@ static void vmxon(struct vcpu *v, struct nvmx *n, uint64_t info) {
         return;
     }
     uint8_t *region = valid_address(addr) ? guest_mem_page(addr) : NULL;
-    if (region == NULL || *(volatile uint32_t *)region != VMCS12_REVISION) {
+    if (region == NULL || *(volatile uint32_t *)region != caps->revision) {
         fail_invalid(v);
         return;
     }
@@ -1049,7 +1054,7 @@ static void vmptrld(struct vcpu *v, struct nvmx *n, uint64_t info) {
     // Shadow VMCSs need VMCS shadowing (SDM 325462-093 Vol. 3C, 27.2).
     uint32_t revision = *(volatile uint32_t *)region;
     bool shadow = (revision & VMCS12_SHADOW) != 0;
-    if ((revision & ~VMCS12_SHADOW) != VMCS12_REVISION
+    if ((revision & ~VMCS12_SHADOW) != nc()->revision
      || (shadow && (nc()->cap_proc2 >> 32 & PROC2_VMCS_SHADOWING) == 0)) {
         fail(v, ERROR_VMPTRLD_REVISION);
         return;
@@ -3940,7 +3945,7 @@ static bool link_pointer_valid(const struct nvmx *n) {
         return false;
     }
     uint32_t shadow = (proc2_12(n) & PROC2_VMCS_SHADOWING) != 0 ? VMCS12_SHADOW : 0;
-    return *(const volatile uint32_t *)region == (VMCS12_REVISION | shadow);
+    return *(const volatile uint32_t *)region == (nc()->revision | shadow);
 }
 
 // The checks of SDM 325462-093 Vol. 3C, 29.3.1.5 on the activity states VMCS02
