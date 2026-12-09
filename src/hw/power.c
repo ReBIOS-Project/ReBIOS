@@ -109,10 +109,17 @@ void power_off(void) {
     keep();
     log_keep();
     if (acpi_init()) {
+        // A _PTS that fails stops nothing, as Linux 7.3 ignores what the
+        // preparation returns (acpi_sleep_prepare()); a missing \_S5 leaves no
+        // sleep type to enter.
         uacpi_status status = uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5);
-        if (status == UACPI_STATUS_OK) {
-            status = uacpi_enter_sleep_state(UACPI_SLEEP_STATE_S5);
+        if (status != UACPI_STATUS_OK) {
+            printf(
+                "Preparing for ACPI S5 failed, entering it all the same: %s\n",
+                uacpi_status_to_string(status)
+            );
         }
+        status = uacpi_enter_sleep_state(UACPI_SLEEP_STATE_S5);
         printf("Cannot enter ACPI S5: %s\n", uacpi_status_to_string(status));
     }
     efi_runtime_reset_system(EFI_RESET_SHUTDOWN);
