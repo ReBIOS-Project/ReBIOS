@@ -860,7 +860,9 @@ void nsvm_vcpu_leave(struct vcpu *v) {
 
 // After a #VMEXIT, or a VMRUN that failed, the guest goes on after its VMRUN
 // with its global interrupt flag clear and its breakpoints disabled, and with
-// the single-step trap of its own TF (APM 24593 rev. 3.46, 15.5.1 and 15.6).
+// the single-step trap of its own TF (APM 24593 rev. 3.46, 15.5.1 and 15.6):
+// its STGI then exits where the flag holds back an NMI or INIT, such as the
+// intercepted NMI that the #VMEXIT left pending (Table 15-13).
 static void resume_l1(struct vcpu *v, struct nsvm *n) {
     struct vmcb *vmcb01 = n->vmcb01;
     v->gprs.rax = vmcb01->save.rax;
@@ -868,6 +870,7 @@ static void resume_l1(struct vcpu *v, struct nsvm *n) {
     vmcb01->save.cpl = 0;
     vmcb01->control.interrupt_shadow = 0;
     set_gif(v, n, false);
+    l1_intercepts(v, n);
     n->pending = false;
     n->run_pending = false;
     n->window = false;
