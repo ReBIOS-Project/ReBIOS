@@ -43,7 +43,7 @@
 #define IGFX_DEVICE 2
 #define IGFX_RID (IGFX_DEVICE << 3)
 
-// Linux 7.3 include/drm/intel/pci_config.h ASLS, and
+// Linux 7.3.8 include/drm/intel/pci_config.h ASLS, and
 // drivers/gpu/drm/i915/display/intel_opregion.c: the header's version and
 // mailboxes, mailbox 3's RVDA and RVDS, and the 8 KiB a driver maps at ASLS
 // whatever the header's size says. RVDA is a physical address in OpRegion 2.0
@@ -61,7 +61,7 @@
 // A raw VBT larger than this is taken for garbage.
 #define RAW_VBT_MAX ((uint32_t)0x100000)
 
-// Linux 7.3 include/drm/intel/i915_drm.h: the GMCH control register's mirror
+// Linux 7.3.8 include/drm/intel/i915_drm.h: the GMCH control register's mirror
 // with BDW_GMCH_GMS and BDW_GMCH_GGMS, decoded as arch/x86/kernel/
 // early-quirks.c gen9_stolen_size() and gt/intel_ggtt.c
 // gen8_get_total_gtt_size() do; the stolen memory's base, INTEL_BSM through
@@ -83,25 +83,26 @@
 #define REG_HOST_BGSM 0xb4
 #define HOST_BRIDGE_DEVICE 0
 
-// Gen6 and Gen7 have a 4 MiB GTTMMADR, Gen8 on 16 MiB (Linux 7.3
+// Gen6 and Gen7 have a 4 MiB GTTMMADR, Gen8 on 16 MiB (Linux 7.3.8
 // gt/intel_ggtt.c gen6_gttmmadr_size()). Below Gen8 the stolen memory stays at
-// its host address: Linux 7.3 gem/i915_gem_stolen.c uses none there with VT-d
-// translating.
+// its host address: Linux 7.3.8 gem/i915_gem_stolen.c uses none there with
+// VT-d translating.
 #define GTTMMADR_GEN8_SIZE ((uint64_t)0x1000000)
 
 // GTTMMADR's registers that give the stolen memory's host addresses: HSW PRM
-// Vol. 12 (12/18/2013) MBDSM and MBGSM, Linux 7.3 i915_reg.h GEN6_DSMBASE and
-// GEN6_STOLEN_RESERVED, xe regs/xe_regs.h GSMBASE and GGC. STOLEN_RESERVED's
-// base has GEN6_STOLEN_RESERVED_ADDR_MASK's bits through Gen10
-// (i915_gem_stolen.c bdw_get_stolen_reserved() and chv_get_stolen_reserved()),
-// and GEN11_STOLEN_RESERVED_ADDR_MASK's from Gen11.
+// Vol. 12 (12/18/2013) MBDSM and MBGSM, Linux 7.3.8 i915_reg.h GEN6_DSMBASE
+// and GEN6_STOLEN_RESERVED, xe regs/xe_regs.h GSMBASE and GGC.
+// STOLEN_RESERVED's base has GEN6_STOLEN_RESERVED_ADDR_MASK's bits through
+// Gen10 (i915_gem_stolen.c bdw_get_stolen_reserved() and
+// chv_get_stolen_reserved()), and GEN11_STOLEN_RESERVED_ADDR_MASK's from
+// Gen11.
 #define MMIO_PAGE ((uint32_t)0x108000)
 #define MMIO_GGC ((uint32_t)0x108040)
 #define MMIO_DSMBASE ((uint32_t)0x1080c0)
 #define MMIO_GSMBASE ((uint32_t)0x108100)
 #define MMIO_STOLEN_RESERVED ((uint32_t)0x1082c0)
 
-// The GGTT in GTTMMADR's second half from Gen8 on (Linux 7.3 gt/intel_ggtt.c
+// The GGTT in GTTMMADR's second half from Gen8 on (Linux 7.3.8 gt/intel_ggtt.c
 // gen6_gttadr_offset(), xe xe_ggtt.c), its entries as gt/intel_gtt.h has them:
 // GEN8_PAGE_PRESENT, GEN12_GGTT_PTE_LM (an offset into the stolen memory from
 // Meteor Lake on), and GEN12_GGTT_PTE_ADDR_MASK; gen8_ggtt_invalidate()'s
@@ -118,11 +119,12 @@
 // old addresses lead elsewhere.
 #define SETTLE_US 50000
 
-// Linux 7.3 display/intel_fbc.c WaFbcTurnOffFbcWhenHyperVisorIsUsed: Skylake's
-// and Broxton's frame buffer compression stays off while VT-d translates,
-// which it always does here. FBC turns on by DPFC_CTL_EN in ILK_DPFC_CONTROL
-// (display/intel_fbc_regs.h; the one FBC of Gen9's at 43208h). The device IDs
-// are include/drm/intel/pciids.h INTEL_SKL_IDS and INTEL_BXT_IDS.
+// Linux 7.3.8 display/intel_fbc.c WaFbcTurnOffFbcWhenHyperVisorIsUsed:
+// Skylake's and Broxton's frame buffer compression stays off while VT-d
+// translates, which it always does here. FBC turns on by DPFC_CTL_EN in
+// ILK_DPFC_CONTROL (display/intel_fbc_regs.h; the one FBC of Gen9's at
+// 43208h). The device IDs are include/drm/intel/pciids.h INTEL_SKL_IDS and
+// INTEL_BXT_IDS.
 #define FBC_PAGE ((uint32_t)0x43000)
 #define FBC_CONTROL_TOP ((uint32_t)0x4320b)
 #define FBC_CONTROL_EN_BYTE ((uint32_t)0x80)

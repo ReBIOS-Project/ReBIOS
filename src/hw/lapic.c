@@ -47,8 +47,8 @@
 static bool host_x2apic;
 
 // The microcode that family 6 models need for a working TSC-deadline mode,
-// from Linux 7.3's deadline_match[] (arch/x86/kernel/apic/apic.c), whose first
-// match counts.
+// from Linux 7.3.8's deadline_match[] (arch/x86/kernel/apic/apic.c), whose
+// first match counts.
 struct deadline_microcode {
     uint8_t model;
     uint8_t first_stepping;
@@ -211,7 +211,7 @@ void lapic_send_ipi(uint32_t dest, uint32_t command) {
         x2apic_write(MSR_X2APIC_ICR, (uint64_t)dest << 32 | command);
         return;
     }
-    // Interrupts off from the wait to the command, as Linux 7.3's
+    // Interrupts off from the wait to the command, as Linux 7.3.8's
     // default_send_IPI_single_phys() has them: an IPI that a handler sends, or
     // the code that a thread's preemption goes back to, between the two writes
     // would otherwise take this one's destination.

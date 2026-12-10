@@ -3935,7 +3935,7 @@ static void draw_main(void *arg) {
     }
 }
 
-// As Linux 7.3 finds the PCI device of the firmware's framebuffer
+// As Linux 7.3.8 finds the PCI device of the firmware's framebuffer
 // (screen_info_pci_dev()): the first display controller with a memory BAR that
 // holds all of it.
 static struct pci_enum_function *display_gpu(const struct handoff_framebuffer *fb) {
@@ -4055,12 +4055,12 @@ static bool emulation_wanted(void) {
 }
 
 // AMD's cards have their framebuffer aperture at BAR0 from the Radeon on, as
-// Linux 7.3 takes it (radeon's r100.c and amdgpu's gmc_v6_0.c to gmc_v12_0.c),
-// and their video BIOSes give the OS the linear framebuffer's address as the
-// card has it, not as the guest's BAR0 does: a Vega 11's shows nothing
-// otherwise. Where one runs, BAR0 keeps its host address for the guest, moved
-// as high as the host has room first, as the guest's memory below 4 GiB ends
-// under it.
+// Linux 7.3.8 takes it (radeon's r100.c and amdgpu's gmc_v6_0.c to
+// gmc_v12_0.c), and their video BIOSes give the OS the linear framebuffer's
+// address as the card has it, not as the guest's BAR0 does: a Vega 11's shows
+// nothing otherwise. Where one runs, BAR0 keeps its host address for the
+// guest, moved as high as the host has room first, as the guest's memory below
+// 4 GiB ends under it.
 #define VENDOR_AMD 0x1002
 #define AMD_APERTURE_BAR 0
 

@@ -52,7 +52,7 @@ static const uint8_t srgb[] = { 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 
 static const uint8_t header[] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
 
 // The tag of CTA-861 extension blocks (E-EDID A2, Table 2.7), whose checksums
-// Linux 7.3 overlooks.
+// Linux 7.3.8 overlooks.
 #define TAG_CTA 0x02
 
 static void display_descriptor(uint8_t *d, uint8_t tag) {

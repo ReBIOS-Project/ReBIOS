@@ -512,7 +512,7 @@ void vmx_cpu_init(void) {
 
 // An unusable segment keeps its other fields beside the bit, as the processor
 // saves SS's DPL with it and VM entry checks CS's DPL against it (SDM
-// 325462-093 Vol. 3C, 29.3.1.2 and 30.3.2), as Linux 7.3's
+// 325462-093 Vol. 3C, 29.3.1.2 and 30.3.2), as Linux 7.3.8's
 // vmx_segment_access_rights() keeps them.
 static uint32_t seg_to_ar(uint32_t attrib) {
     uint32_t ar = (attrib & 0xff) | ((attrib & 0xf00) << 4);
@@ -887,7 +887,7 @@ void vmx_vcpu_power_on(struct vcpu *v) {
         vmx_write(VMCS_GUEST_LBR_CTL, 0);
     }
     // The SDM gives the CET state no value after a reset or INIT (325462-093
-    // Vol. 3A, Table 12-1): clear, as Linux 7.3's KVM has it
+    // Vol. 3A, Table 12-1): clear, as Linux 7.3.8's KVM has it
     // (vmx_vcpu_reset()).
     if (vmx_cet_switched()) {
         vmx_write(VMCS_GUEST_S_CET, 0);
@@ -1125,7 +1125,7 @@ static void vmx_handle_task_switch(struct vcpu *v, uint64_t qual) {
 // Whether the processor takes CR0 and CR4 values, the old ones then the new,
 // as the guest sees them: the #GP(0) cases of MOV to CR0 and CR4 (SDM
 // 325462-093 Vol. 2B, MOV to/from Control Registers, and Vol. 3A, 2.5) as
-// Linux 7.3's KVM checks them (regs.c, kvm_set_cr0() and kvm_set_cr4()), but
+// Linux 7.3.8's KVM checks them (regs.c, kvm_set_cr0() and kvm_set_cr4()), but
 // for the PDPTEs, which vmx_paging_changed() checks.
 static bool cr_valid(uint64_t old0, uint64_t old4, uint64_t cr0, uint64_t cr4) {
     uint64_t efer = vmx_read(VMCS_GUEST_EFER);

@@ -32,7 +32,7 @@
 // The FADT's PM_TMR_LEN where the timer exists (ACPI 6.6, 5.2.9).
 #define PM_TIMER_LEN 4
 
-// Linux 7.3's check: rounds after ever longer delays, in each of which the
+// Linux 7.3.8's check: rounds after ever longer delays, in each of which the
 // count must move within so many reads, and only up, but for a wrap, which
 // leaves it below WRAPPED_BELOW.
 #define CHECK_ROUNDS 10

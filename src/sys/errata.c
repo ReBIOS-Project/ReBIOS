@@ -50,7 +50,7 @@
 #define SPECTRAL_CHICKEN ((uint64_t)1 << 1)
 
 // The Zen 2 models and steppings whose microcode from a revision on fixes
-// Zenbleed, as Linux 7.3 lists them (amd_zenbleed_microcode[]).
+// Zenbleed, as Linux 7.3.8 lists them (amd_zenbleed_microcode[]).
 static const struct {
     uint32_t model;
     uint32_t stepping;
@@ -97,7 +97,7 @@ unsigned int errata_amd_zen(void) {
     return 0;
 }
 
-// Sets and clears bits of an MSR the processor may lack, as Linux 7.3's
+// Sets and clears bits of an MSR the processor may lack, as Linux 7.3.8's
 // msr_set_bit() and msr_clear_bit() do.
 static void msr_change(uint32_t msr, uint64_t set, uint64_t clear) {
     uint64_t value;
@@ -106,7 +106,7 @@ static void msr_change(uint32_t msr, uint64_t set, uint64_t clear) {
     }
 }
 
-// Whether a Zen 2 processor's microcode fixes Zenbleed (Linux 7.3,
+// Whether a Zen 2 processor's microcode fixes Zenbleed (Linux 7.3.8,
 // zen2_zenbleed_check()).
 static bool zenbleed_fixed_by_microcode(struct x86_cpu_signature s) {
     uint64_t revision;
@@ -127,7 +127,7 @@ void errata_cpu_init(void) {
     }
     struct x86_cpu_signature s = x86_cpu_signature();
     struct cpuid_regs leaf1 = cpuid(1, 0);
-    // A hypervisor's processor may lack the MSRs Linux 7.3 only sets on bare
+    // A hypervisor's processor may lack the MSRs Linux 7.3.8 only sets on bare
     // metal.
     bool bare = (leaf1.ecx & CPUID_1_ECX_HYPERVISOR) == 0;
 

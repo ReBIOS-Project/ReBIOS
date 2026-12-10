@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // ReBIOS. If not, see <https://www.gnu.org/licenses/>.
 
-// Parts of this file are derived from Linux 7.3's alps.c and elantech.c, in
+// Parts of this file are derived from Linux 7.3.8's alps.c and elantech.c, in
 // drivers/input/mouse/, which tell ALPS's and Elantech's touchpads apart:
 //
 // Copyright (c) 2003 Neil Brown <neilb@cse.unsw.edu.au>
@@ -106,7 +106,7 @@
 // The acknowledgement and the three bytes of a status command's answer.
 #define STATUS_SIZE 4
 
-// Linux 7.3's alps_model_data: the E7 report, and what a packet's first byte
+// Linux 7.3.8's alps_model_data: the E7 report, and what a packet's first byte
 // is under a mask.
 struct alps_model {
     uint8_t e7[3];
@@ -189,7 +189,7 @@ static void alps_found(uint8_t first, uint8_t mask, size_t size, bool interleave
     alps_size = size;
 }
 
-// Linux 7.3's alps_identify(), from the reports after three 2:1 scaling
+// Linux 7.3.8's alps_identify(), from the reports after three 2:1 scaling
 // commands and after three wrap commands, the latter all zeroes until it
 // comes. A mouse's packets cannot be told from protocol 8's, and protocol 9 is
 // one that Linux does not support.
@@ -216,7 +216,7 @@ static void alps_identify(const uint8_t *e7, const uint8_t *ec) {
     }
 }
 
-// Linux 7.3's elantech_is_signature_valid(): mice that answer the knock too,
+// Linux 7.3.8's elantech_is_signature_valid(): mice that answer the knock too,
 // such as Logitech's, answer with their sample rate.
 static bool elantech_version_valid(const uint8_t *version) {
     static const uint8_t rates[] = { 200, 100, 80, 60, 40, 20, 10 };
@@ -253,7 +253,7 @@ static void identify(const uint8_t *report) {
             elantech_trackpoint = false;
             elantech_version = (uint32_t)report[0] << 16 | (uint32_t)report[1] << 8 | report[2];
         } else if (kind == KIND_ELANTECH && status_query == ELANTECH_CAPABILITIES_QUERY) {
-            // Linux 7.3's elantech_packet_check_v3() and _v4().
+            // Linux 7.3.8's elantech_packet_check_v3() and _v4().
             uint32_t body = ELANTECH_BODY(elantech_version);
             bool known = body > ELANTECH_BODY_3
                       || (body == ELANTECH_BODY_3 && (elantech_version & ELANTECH_CRC) == 0);
@@ -497,7 +497,7 @@ static int32_t trackpoint_move(int32_t *move) {
     return part;
 }
 
-// As Linux 7.3's elantech_report_trackpoint() reads it.
+// As Linux 7.3.8's elantech_report_trackpoint() reads it.
 void kbc_touchpad_trackpoint_packet(
     int32_t *dx,
     int32_t *dy,

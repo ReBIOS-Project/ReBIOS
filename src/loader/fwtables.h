@@ -26,7 +26,7 @@
 void fwtables_collect(void);
 
 // The string at offset in the firmware's first SMBIOS structure of type, as
-// Linux 7.3's DMI code reads it (drivers/firmware/dmi_scan.c): "" for no
+// Linux 7.3.8's DMI code reads it (drivers/firmware/dmi_scan.c): "" for no
 // string or only spaces, NULL where there is no such structure or field.
 const char *fwtables_smbios_string(uint8_t type, uint8_t offset);
 

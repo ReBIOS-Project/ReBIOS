@@ -108,8 +108,8 @@ struct ioapic *ioapic_for_gsi(uint32_t gsi, uint32_t *pin) {
 
 // A remote IRR that an interrupt the firmware never acknowledged left set,
 // which blocks the pin: an EOI ends it while the entry reads as level
-// triggered, or else a change to edge does, as Linux 7.3's clear_IO_APIC_pin()
-// clears it.
+// triggered, or else a change to edge does, as Linux 7.3.8's
+// clear_IO_APIC_pin() clears it.
 static void remote_irr_clear(struct ioapic *io, uint32_t pin, uint32_t low) {
     reg_write(io, IOAPIC_REG_REDIR(pin), low | (uint32_t)IOAPIC_RTE_LEVEL);
     if ((io->version & 0xff) >= IOAPIC_VERSION_EOI) {
@@ -149,7 +149,7 @@ static void add(const struct acpi_madt_ioapic *entry) {
     io->version = reg_read(io, IOAPIC_REG_VERSION);
     io->arbitration = reg_read(io, IOAPIC_REG_ARBITRATION);
     // An address that nothing decodes, and an I/O APIC whose GSIs another's
-    // already has, are left out, as Linux 7.3 leaves them
+    // already has, are left out, as Linux 7.3.8 leaves them
     // (bad_ioapic_register(), mp_register_ioapic()).
     if (io->id_reg == UINT32_MAX && io->version == UINT32_MAX && io->arbitration == UINT32_MAX) {
         printf(

@@ -73,9 +73,9 @@ static bool guest_types_set;
 // Whether the guest's memory types apply to its RAM, which ReBIOS reaches as
 // write-back too: everywhere on AMD's processors, whose nested paging keeps
 // such accesses coherent (APM 24593 rev. 3.46, 15.25.9), and on Intel's only
-// where every processor snoops itself, the rule of Linux 7.3's KVM
-// (vmx_ignore_guest_pat()), as Linux 7.3 trusts no self-snoop on the models it
-// names (check_memory_type_self_snoop_errata()).
+// where every processor snoops itself, the rule of Linux 7.3.8's KVM
+// (vmx_ignore_guest_pat()), as Linux 7.3.8 trusts no self-snoop on the models
+// it names (check_memory_type_self_snoop_errata()).
 static bool guest_ram_types = true;
 
 static bool entry_present(uint64_t e) {
@@ -100,7 +100,7 @@ static uint64_t table_entry(uintptr_t table, size_t level) {
 // The memory type the processor gets for a leaf that ReBIOS maps as host and
 // the guest's MTRRs give guest: the guest's for RAM, where guest_ram_types,
 // else write-back, its PAT then ignored on Intel's; and for uncacheable memory
-// the guest's write-combining at most, as Linux 7.3's KVM keeps devices'
+// the guest's write-combining at most, as Linux 7.3.8's KVM keeps devices'
 // memory uncacheable (vmx_get_mt_mask()), machine checks being what caching it
 // brings.
 static uint8_t leaf_type(uint8_t host, uint8_t guest, bool *ignore_pat) {

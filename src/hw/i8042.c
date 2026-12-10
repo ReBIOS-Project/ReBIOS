@@ -32,28 +32,28 @@
 #include <sys/x86.h>
 
 #define STATUS_ABSENT 0xff
-// What ACPI 2.0's FADTs are first, Linux 7.3's FADT2_REVISION_ID.
+// What ACPI 2.0's FADTs are first, Linux 7.3.8's FADT2_REVISION_ID.
 #define FADT_REVISION_ACPI_2 3
 
 #define DEVICE_IDENTIFY 0xf2
 
-// What Linux 7.3's i8042_check_aux() loops back through the AUX output buffer,
-// the AUX test's answers it takes for a port that works, and how often it
-// reads the command byte back for its AUX-disable bit to follow.
+// What Linux 7.3.8's i8042_check_aux() loops back through the AUX output
+// buffer, the AUX test's answers it takes for a port that works, and how often
+// it reads the command byte back for its AUX-disable bit to follow.
 #define AUX_LOOP_BYTE 0x5a
 #define AUX_TEST_OK 0x00
 #define AUX_TEST_OK_NOTEBOOK 0xfa
 #define AUX_TEST_OK_GENERAL 0xff
 #define AUX_TOGGLE_TRIES 100
 
-// As Linux 7.3's i8042_controller_selftest() runs the self-test, as some
+// As Linux 7.3.8's i8042_controller_selftest() runs the self-test, as some
 // controllers fail it at first: how often, and how long apart; and how long
 // its i8042_controller_resume() waits to write the command byte again.
 #define SELF_TEST_TRIES 6
 #define SELF_TEST_RETRY_US 50000
 #define CCB_RETRY_US 50000
 
-// As Linux 7.3's i8042 driver and libps2 have them: the bytes the controller
+// As Linux 7.3.8's i8042 driver and libps2 have them: the bytes the controller
 // may hold; how long the driver waits for the controller, I8042_CTL_TIMEOUT
 // polls of 50 us, long enough for the controller to time out sending to a
 // mouse that is not there; and how long for a device's answer to a command,
@@ -80,15 +80,16 @@ const char *const i8042_mouse_ids[] = {
     "PNP0F19", "PNP0F1C", "SYN0801", NULL
 };
 
-// The chassis types of Linux 7.3's atkbd_is_portable_device(): portable,
+// The chassis types of Linux 7.3.8's atkbd_is_portable_device(): portable,
 // laptop, notebook, sub-notebook, convertible, and detachable (SMBIOS DSP0134
 // 3.9.0, Table 17).
 static const uint8_t portable_chassis[] = { 8, 9, 10, 14, 31, 32 };
 
-// The first bytes of keyboards' identities, Linux 7.3's ps2_is_keyboard_id().
+// The first bytes of keyboards' identities, Linux 7.3.8's
+// ps2_is_keyboard_id().
 static const uint8_t keyboard_ids[] = { 0xab, 0xac, 0x2b, 0x5d, 0x60, 0x47 };
 
-// The machines whose controller Linux 7.3 leaves as it is across S3, the
+// The machines whose controller Linux 7.3.8 leaves as it is across S3, the
 // entries with SERIO_QUIRK_FORCENORESTORE in its i8042_dmi_quirk_table
 // (drivers/input/serio/i8042-acpipnpio.h), matched as its DMI_MATCH() matches:
 // Clevo designs, which their boards' names tell apart. An empty string matches
@@ -209,7 +210,7 @@ static bool flush(void) {
 }
 
 // Whether a device answers the identify command, its identity read as Linux
-// 7.3's libps2 reads it: one byte, then a second only where the first is a
+// 7.3.8's libps2 reads it: one byte, then a second only where the first is a
 // keyboard's, as no other device sends one (ps2_adjust_timeout()).
 static bool identify(bool aux) {
     if ((aux && !command(I8042_COMMAND_WRITE_AUX)) || !wait_input_empty()) {
@@ -232,7 +233,7 @@ static bool identify(bool aux) {
 }
 
 // The AUX port enabled or disabled, and whether the command byte's AUX-disable
-// bit follows, which takes some controllers a while (Linux 7.3's
+// bit follows, which takes some controllers a while (Linux 7.3.8's
 // i8042_toggle_aux()).
 static bool aux_toggle(bool on) {
     if (!command(on ? I8042_COMMAND_AUX_ENABLE : I8042_COMMAND_AUX_DISABLE)) {
@@ -251,7 +252,7 @@ static bool aux_toggle(bool on) {
     return false;
 }
 
-// Whether the controller has an AUX port, as Linux 7.3's i8042_check_aux()
+// Whether the controller has an AUX port, as Linux 7.3.8's i8042_check_aux()
 // decides, which leaves it enabled: the AUX loopback gives its byte back, or
 // else the AUX test answers no error, or one of the errors chipsets report for
 // ports that work, which is why it is the second test; then the command byte's
@@ -286,7 +287,7 @@ static bool aux_port(void) {
     return true;
 }
 
-// Whether the firmware's ACPI leaves room for a controller, as Linux 7.3's
+// Whether the firmware's ACPI leaves room for a controller, as Linux 7.3.8's
 // i8042 driver decides before probing one: either of its devices in the
 // namespace, or else an FADT from before ACPI 2.0 or one with the 8042 flag
 // (ACPI 6.6, Table 5.11). Firmware errs both ways, declaring the devices of a
@@ -303,7 +304,7 @@ static bool firmware_allows(void) {
         || (fadt->iapc_boot_arch & ACPI_IA_PC_8042) != 0;
 }
 
-// As Linux 7.3's atkbd_skip_getid() has it: a portable machine's controller
+// As Linux 7.3.8's atkbd_skip_getid() has it: a portable machine's controller
 // that translates, whose keyboard may not take well being asked for its ID.
 static bool keyboard_assumed(bool translate) {
     if (!translate) {
@@ -333,9 +334,9 @@ void i8042_init(bool translate) {
     }
     present = true;
 
-    // The keyboard's bytes translated as the guest asks, as Linux 7.3's i8042
-    // driver keeps them translated, since controllers of notebooks may not
-    // take it otherwise; and no interrupts while looking.
+    // The keyboard's bytes translated as the guest asks, as Linux 7.3.8's
+    // i8042 driver keeps them translated, since controllers of notebooks may
+    // not take it otherwise; and no interrupts while looking.
     uint8_t xlate = translate ? I8042_CCB_TRANSLATE : 0;
     write_ccb(I8042_CCB_SYSTEM | I8042_CCB_KBD_DISABLED | I8042_CCB_AUX_DISABLED | xlate);
     if (keyboard_assumed(translate)) {
@@ -433,7 +434,7 @@ bool i8042_receive(bool *aux, uint8_t *byte) {
     return true;
 }
 
-// Whether Linux 7.3 leaves this machine's controller as it is across S3.
+// Whether Linux 7.3.8 leaves this machine's controller as it is across S3.
 static bool restore_skipped(void) {
     for (size_t i = 0; i < ARRAY_COUNT(no_restore_quirks); i++) {
         const struct no_restore_quirk *q = &no_restore_quirks[i];
@@ -447,7 +448,7 @@ static bool restore_skipped(void) {
 }
 
 // The controller's self-test, false only where it goes unanswered: as Linux
-// 7.3 does on x86, a controller that fails it every time is used anyway, as
+// 7.3.8 does on x86, a controller that fails it every time is used anyway, as
 // its keyboard may still work.
 static bool self_test(void) {
     for (size_t i = 0; i < SELF_TEST_TRIES; i++) {
@@ -484,7 +485,7 @@ void i8042_suspend(void) {
     }
     if (restore_skipped()) {
         printf(
-            "Keyboard controller: left as it is across S3, as Linux 7.3 leaves this machine's\n"
+            "Keyboard controller: left as it is across S3, as Linux 7.3.8 leaves this machine's\n"
         );
         return;
     }

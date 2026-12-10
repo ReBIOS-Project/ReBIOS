@@ -45,7 +45,7 @@
 #define ALL_ONES 0xffff
 
 // The video BIOS's own ROM begins on the 2 KiB boundary after the card's
-// image, where OSes look for option ROMs, as Linux 7.3's probe_roms() does
+// image, where OSes look for option ROMs, as Linux 7.3.8's probe_roms() does
 // (arch/x86/kernel/probe_roms.c).
 #define OWN_ROM_ALIGN 2048
 

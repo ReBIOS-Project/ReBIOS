@@ -39,7 +39,7 @@
 #include <memory.h>
 
 #define PCI_PINS 4
-// Linux 7.3's penalties for the IRQs it could give a link device (ACPI 6.6,
+// Linux 7.3.8's penalties for the IRQs it could give a link device (ACPI 6.6,
 // 6.2.14), drivers/acpi/pci_link.c.
 #define LINK_POSSIBLE_MAX 16
 #define PENALTY_PCI_POSSIBLE (16 * 16)
@@ -378,8 +378,8 @@ static uacpi_iteration_decision link_found(
         struct link *l = &links[*count];
         *l = (struct link){ .node = node, .active = link_active(node) };
         uacpi_for_each_device_resource(node, "_PRS", link_possible, l);
-        // A current IRQ it cannot take is no IRQ, as Linux 7.3 takes it, where
-        // it has a list of those it can take at all.
+        // A current IRQ it cannot take is no IRQ, as Linux 7.3.8 takes it,
+        // where it has a list of those it can take at all.
         bool possible = l->possible_count == 0;
         for (size_t i = 0; i < l->possible_count; i++) {
             possible |= l->possible[i] == l->active;
@@ -405,7 +405,7 @@ static void links_find(void) {
 }
 
 // PCI may share the SCI where it is level-triggered and active low, and the
-// ISA IRQs devices use are taken, as Linux 7.3 has them
+// ISA IRQs devices use are taken, as Linux 7.3.8 has them
 // (acpi_penalize_sci_irq() and pnpacpi_add_irqresource()).
 static uint32_t link_penalty(uint32_t irq) {
     uint32_t penalty = 0;
@@ -438,8 +438,9 @@ static uint32_t link_penalty(uint32_t irq) {
 // A link the firmware left disabled gets the interrupt of those it can take
 // that has the least penalty, searched from the last to favour 9 to 11 and
 // those above 15, set with _SRS, the interrupt it is at read back from _CRS,
-// as Linux 7.3's acpi_pci_link_allocate() and acpi_pci_link_set() give it one.
-// One with an interrupt keeps it, as the guest never sees the host's routing.
+// as Linux 7.3.8's acpi_pci_link_allocate() and acpi_pci_link_set() give it
+// one. One with an interrupt keeps it, as the guest never sees the host's
+// routing.
 static bool link_enable(struct link *l) {
     if (l->possible_count == 0) {
         return false;
@@ -831,7 +832,7 @@ bool acpi_irq_sci(uint32_t *irq, bool *active_low, bool *level) {
     }
     // The SCI is active low and level-triggered where no override says
     // otherwise, conforming to ACPI (ACPI 6.6, 5.2.9 and 5.2.12.5), and a
-    // reserved value means so too, as Linux 7.3's acpi_sci_ioapic_setup(),
+    // reserved value means so too, as Linux 7.3.8's acpi_sci_ioapic_setup(),
     // irq_active_low(), and irq_is_level() take them.
     *active_low = (flags & ACPI_MADT_POLARITY_MASK) != ACPI_MADT_POLARITY_ACTIVE_HIGH;
     *level = (flags & ACPI_MADT_TRIGGERING_MASK) != ACPI_MADT_TRIGGERING_EDGE;

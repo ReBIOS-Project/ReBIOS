@@ -219,7 +219,7 @@ static void tables_flush_caches(void) {
 }
 
 // The lines of the tables that changed alone, where the units do not snoop
-// them, as Linux 7.3's __iommu_flush_cache() writes them back.
+// them, as Linux 7.3.8's __iommu_flush_cache() writes them back.
 void vtd_tables_written(const void *start, size_t size) {
     if (!coherent) {
         cache_write_back(start, size);
@@ -309,14 +309,14 @@ static void remap_invalidate_all(void) {
 
 // Intel's integrated graphics of these device ID families, behind a unit of
 // their own, can hang if the translation the firmware left on stops under
-// them, so it stays on (as Linux 7.3's quirk_igfx_skip_te_disable() has it).
+// them, so it stays on (as Linux 7.3.8's quirk_igfx_skip_te_disable() has it).
 static const uint8_t keep_translating_ids[] = {
     0x45, 0x46, 0x4c, 0x4e, 0x8a, 0x98, 0x9a, 0xa7, 0x7d
 };
 
 // Intel's 5500, 5520, and X58 I/O hubs, host bridges 3403h, 3405h, and 3406h
 // on bus 0, cannot drain interrupts while they remap them, to revision 13h and
-// at 3405h's revision 22h, so Linux 7.3 remaps none there
+// at 3405h's revision 22h, so Linux 7.3.8 remaps none there
 // (arch/x86/kernel/early-quirks.c, intel_remapping_check()).
 static const uint16_t remap_broken_ids[] = { 0x3403, 0x3405, 0x3406 };
 
@@ -394,8 +394,8 @@ bool vtd_probe(const struct iommu_tables *tables, size_t *leaf_level) {
         }
         u->cap = reg_read64(u, REG_CAP);
         u->ecap = reg_read64(u, REG_ECAP);
-        // No unit answers there, which Linux 7.3 takes for a broken DMAR table
-        // (dmar_validate_one_drhd()).
+        // No unit answers there, which Linux 7.3.8 takes for a broken DMAR
+        // table (dmar_validate_one_drhd()).
         if (u->cap == UINT64_MAX && u->ecap == UINT64_MAX) {
             printf(
                 "VT-d unit %zu at %#llx reads all ones: the DMAR table puts it where none is\n",
@@ -536,7 +536,7 @@ static void unit_enable(struct vtd_unit *u, uintptr_t pml4) {
     global_command(u, GCMD_TE, true, "start translating");
 }
 
-// Whether the platform has interrupts remapped, as Linux 7.3's
+// Whether the platform has interrupts remapped, as Linux 7.3.8's
 // intel_prepare_irq_remapping() asks: the DMAR's INTR_REMAP flag set, which
 // firmware clears where its setup turns remapping off, and every I/O APIC that
 // the MADT lists under a unit (dmar_ir_support(), parse_ioapics_under_ir();
@@ -759,8 +759,8 @@ void vtd_suspend(void) {
     for (size_t i = 0; i < unit_count; i++) {
         struct vtd_unit *u = &units[i];
         invalidate_all(u);
-        // As at the take-over, and as Linux 7.3's iommu_disable_translation()
-        // leaves it on for its suspend.
+        // As at the take-over, and as Linux 7.3.8's
+        // iommu_disable_translation() leaves it on for its suspend.
         if (!u->keep_translating) {
             global_command(u, GCMD_TE, false, "stop translating");
         }
@@ -773,7 +773,7 @@ void vtd_suspend(void) {
 
 // The units as vtd_start() and vtd_enable() set them, once sleeping reset
 // them: the same queues, interrupt remapping table, and root tables (Linux
-// 7.3's iommu_resume()).
+// 7.3.8's iommu_resume()).
 void vtd_resume(void) {
     for (size_t i = 0; i < unit_count; i++) {
         struct vtd_unit *u = &units[i];

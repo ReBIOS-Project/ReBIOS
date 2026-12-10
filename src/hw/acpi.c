@@ -120,7 +120,7 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr *out_rsdp_address) {
     return UACPI_STATUS_OK;
 }
 
-// Any address, as Linux 7.3's acpi_os_map_memory() maps: what lies above the
+// Any address, as Linux 7.3.8's acpi_os_map_memory() maps: what lies above the
 // RAM that the identity map covers, such as the chipset's private
 // configuration registers, is mapped as it is reached.
 void *uacpi_kernel_map(uacpi_phys_addr addr, uacpi_size len) {
@@ -543,7 +543,7 @@ void uacpi_kernel_free_work_item(uacpi_handle handle) {
 // Work runs in the order it came in, GPE methods and Notify() handlers alike:
 // in the AML thread, or before it started, when the CPU that queued it
 // releases acpi_lock(). The thread runs GPE methods on the boot processor
-// only, as Linux 7.3's acpi_os_execute() does, since SMIs that AML sets off
+// only, as Linux 7.3.8's acpi_os_execute() does, since SMIs that AML sets off
 // from other processors corrupt memory on some machines.
 void uacpi_kernel_schedule_work(
     uacpi_work_type type,
@@ -881,7 +881,7 @@ struct memory_claim {
     bool claimed;
 };
 
-// The memory descriptors Linux 7.3's check_mcfg_resource() reads.
+// The memory descriptors Linux 7.3.8's check_mcfg_resource() reads.
 static uacpi_iteration_decision memory_claims(void *user, uacpi_resource *resource) {
     struct memory_claim *claim = user;
     uint64_t base;
@@ -994,12 +994,12 @@ const char *const acpi_motherboard_ids[] = {
 };
 // TPM 2.0's, which TCG PC Client Platform Firmware Profile 1.06 r52, 9.1 has a
 // TPM's _HID or _CID be, and the PNP IDs of TPM 1.2 TIS devices that Linux
-// 7.3's drivers/char/tpm/tpm_tis.c takes.
+// 7.3.8's drivers/char/tpm/tpm_tis.c takes.
 const char *const acpi_tpm_ids[] = {
     "MSFT0101", "PNP0C31", "ATM1200", "IFX0102", "BCM0101", "BCM0102", "NSC1200", "ICO0102",
     NULL
 };
-// The IDs that Linux 7.3's drivers/firmware/google/coreboot_table.c finds
+// The IDs that Linux 7.3.8's drivers/firmware/google/coreboot_table.c finds
 // coreboot's table by.
 const char *const acpi_coreboot_table_ids[] = {
     "GOOGCB00", "BOOT0000", NULL

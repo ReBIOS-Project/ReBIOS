@@ -347,7 +347,7 @@ static bool tstate_register(
     return found;
 }
 
-// A T-state's control value into the register, as Linux 7.3 writes it
+// A T-state's control value into the register, as Linux 7.3.8 writes it
 // (processor_throttling.c, acpi_write_throttling_state()): a port's bits, or
 // for Intel's functional fixed hardware, the processor's
 // IA32_CLOCK_MODULATION, which it writes itself.
@@ -508,7 +508,7 @@ static size_t throttle(const struct zone *z) {
 }
 
 // The zone's processors are throttled a step at a time as the trend of ACPI
-// 6.6's equation 1 goes (11.1.5.1), as Linux 7.3's step-wise governor does
+// 6.6's equation 1 goes (11.1.5.1), as Linux 7.3.8's step-wise governor does
 // (thermal.c, thermal_get_trend(), and gov_step_wise.c, get_target_state()):
 // a step slower as it rises past the trip point, and one faster as it falls,
 // but no less than one, and all of them back once it falls below it.

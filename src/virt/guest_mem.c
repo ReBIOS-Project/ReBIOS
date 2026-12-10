@@ -191,7 +191,7 @@ static uint32_t guest_pkru(void) {
     return pkru;
 }
 
-// As Linux 7.3's KVM finds them (mmu.c, __reset_rsvds_bits_mask()), but for
+// As Linux 7.3.8's KVM finds them (mmu.c, __reset_rsvds_bits_mask()), but for
 // 32-bit paging's 4 MiB pages, which reserve bit 21 and the address bits past
 // MAXPHYADDR, up to 40, alone.
 uint64_t guest_mem_pte_reserved(bool wide, bool pae, size_t level, bool large, bool nx) {
@@ -251,7 +251,7 @@ static uint64_t data_access(bool write, bool fetch) {
     return access | (fetch ? EPT_QUAL_FETCH : EPT_QUAL_READ);
 }
 
-// The walk of SDM 325462-093 Vol. 3A, chapter 5, as Linux 7.3's KVM makes it
+// The walk of SDM 325462-093 Vol. 3A, chapter 5, as Linux 7.3.8's KVM makes it
 // (paging_tmpl.h, walk_addr_generic(); mmu.h, permission_fault()): reserved
 // bits, the access rights, SMEP, SMAP, and protection keys checked, and the
 // accessed and dirty flags set where the access goes ahead. An implicit access

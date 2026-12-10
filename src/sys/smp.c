@@ -167,7 +167,7 @@ static void ap_main(struct cpu *cpu) {
 // lapic_host_init() has the local APIC in the mode lapic_host_choose() chose:
 // xAPIC mode broadcasts to ID FFh and cannot name IDs above it, x2APIC mode
 // broadcasts to FFFFFFFFh, so an entry with such an ID would reset every
-// processor. Linux 7.3 ignores them too (acpi_parse_lapic(),
+// processor. Linux 7.3.8 ignores them too (acpi_parse_lapic(),
 // acpi_parse_x2apic(), apic_id_valid()).
 static bool reachable(uint32_t id) {
     return lapic_host_x2apic() ? id != UINT32_MAX : id < 0xff;

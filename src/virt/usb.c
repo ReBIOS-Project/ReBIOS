@@ -76,7 +76,7 @@
 // The span of a PS/2 mouse's counts an absolute pointer's range is made into.
 #define ABSOLUTE_SPAN 2048
 
-// Linux 7.3's drivers/usb/host/pci-quirks.c, usb_disable_xhci_ports().
+// Linux 7.3.8's drivers/usb/host/pci-quirks.c, usb_disable_xhci_ports().
 #define INTEL_XUSB2PR 0xd0
 #define INTEL_USB3_PSSEN 0xd8
 
@@ -536,7 +536,7 @@ static void usb_main(void *arg) {
         leds_follow();
         // EHCI controllers are taken before their UHCI and OHCI companions,
         // which have the ports until then and would take high-speed devices at
-        // full speed (Tendril's docs/API.md, tendril_hc_add()), as Linux 7.3
+        // full speed (Tendril's docs/API.md, tendril_hc_add()), as Linux 7.3.8
         // loads ehci_pci before uhci_pci and ohci_pci (their MODULE_SOFTDEP).
         for (size_t i = 0; i < controller_count; i++) {
             struct usb_controller *c = &controllers[i];

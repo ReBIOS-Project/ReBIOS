@@ -170,7 +170,7 @@ void cpu_nmi_restart(uintptr_t start, uintptr_t end) {
 extern const char cpu_halt_restart_end[];
 
 // A page fault in the firmware's runtime services ends the call to them, which
-// goes on where cpu_resume_save() returns 1, as Linux 7.3's
+// goes on where cpu_resume_save() returns 1, as Linux 7.3.8's
 // efi_crash_gracefully_on_page_fault() ends it.
 static bool firmware_fault(struct exception_frame *frame) {
     struct cpu *cpu = this_cpu();

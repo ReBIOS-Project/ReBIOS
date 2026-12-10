@@ -431,7 +431,7 @@ static void walk_extended_capabilities(struct pci_enum_function *f) {
 // Specification 1.1, 3.3.3.4, 3.3.13, and 3.3.14 have them: how many it can
 // have, and its VF BARs, sized as its BARs are, at the default System Page
 // Size of 4 KiB, with VF Enable and VF MSE clear, as VF memory then decodes
-// nowhere. VFs the firmware enabled are disabled first, as Linux 7.3's
+// nowhere. VFs the firmware enabled are disabled first, as Linux 7.3.8's
 // sriov_init() does, the capability read again only after the second that the
 // specification asks for (3.3.3.1). VF BARs never decode I/O space.
 static void size_vf_bars(struct pci_enum_function *f) {

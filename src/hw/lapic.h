@@ -118,7 +118,7 @@
 
 // The calling processor's local APIC: whether it is in x2APIC mode, and its
 // APIC ID as the APIC has it, which firmware may have changed from the one
-// CPUID gives, and Linux 7.3 takes from the APIC too (arch/x86/kernel/cpu/
+// CPUID gives, and Linux 7.3.8 takes from the APIC too (arch/x86/kernel/cpu/
 // topology_common.c, read_apic_id()); as CPUID gives it while the APIC is
 // disabled.
 bool lapic_x2apic(void);

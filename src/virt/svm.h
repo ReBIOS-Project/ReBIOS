@@ -523,7 +523,7 @@ struct svm_caps {
     bool decode_assists;
     // The processor keeps the guest's NMI blocking and takes a virtual NMI
     // when the guest can (APM 24593 rev. 3.45, 15.21.10), with GIF
-    // virtualised, as Linux 7.3's KVM has it.
+    // virtualised, as Linux 7.3.8's KVM has it.
     bool vnmi;
     // The processor holds virtual interrupts back under a virtual GIF, which
     // the guest's CLGI and STGI change where they do not exit (APM 24593 rev.
@@ -578,7 +578,7 @@ struct svm_caps {
     bool idle_hlt;
     // Zen 1 can leave the quotient of the hypervisor's last division where the
     // guest's next division by zero reads it, until a division of 0 by 1
-    // replaces it, as Linux 7.3's KVM has it before VMRUN
+    // replaces it, as Linux 7.3.8's KVM has it before VMRUN
     // (svm_vcpu_enter_exit(), amd_clear_divider()).
     bool divider_clear;
 };

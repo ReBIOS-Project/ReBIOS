@@ -69,7 +69,7 @@ void acpi_unlock(void);
 
 // Initialises the namespace where the hypervisor runs the firmware's ACPI,
 // then its embedded controller, so that _INI and _REG have run before anything
-// evaluates the namespace's devices, as Linux 7.3's acpi_bus_init() has them
+// evaluates the namespace's devices, as Linux 7.3.8's acpi_bus_init() has them
 // run before its device scan. Needs acpi_init() and pci_cfg_init().
 void acpi_namespace_init(void);
 
@@ -89,7 +89,7 @@ bool acpi_bsp_bound(void);
 // queued or under way, and what that work queues meanwhile, as uACPI's
 // uacpi_kernel_wait_for_work_completion() has it.
 void acpi_work_wait(void);
-// Before the machine sleeps, as Linux 7.3's acpi_pm_freeze() does
+// Before the machine sleeps, as Linux 7.3.8's acpi_pm_freeze() does
 // (drivers/acpi/sleep.c): the GPEs disabled, so that no more work comes, and
 // the work done. After a sleep that did not happen, the GPEs enabled again, as
 // its acpi_leave_sleep_state() has them.
@@ -105,10 +105,10 @@ bool acpi_has_device(const char *const *ids);
 bool acpi_claims_port(uint16_t port);
 // Whether a system board device, PNP0C01 or PNP0C02, has all of [base, end) in
 // one memory range of its current resources, as firmware reserves ECAM space
-// (Linux 7.3's is_acpi_reserved()).
+// (Linux 7.3.8's is_acpi_reserved()).
 bool acpi_motherboard_reserves(uint64_t base, uint64_t end);
 // The address of the HPET that an HPET table describes, false where it gives
-// none that Linux 7.3 takes: one not in memory, at 0, or at
+// none that Linux 7.3.8 takes: one not in memory, at 0, or at
 // 0xfed0000000000000, which broken firmware gives for 0xfed00000
 // (arch/x86/kernel/acpi/boot.c, acpi_parse_hpet()).
 bool acpi_hpet_address(const struct acpi_hpet *hpet, uint64_t *address);
@@ -142,7 +142,7 @@ bool acpi_eval_optional(
     uint64_t *value,
     bool *found
 );
-// The number of a PCI host bridge's bus, as Linux 7.3's acpi_pci_root_add()
+// The number of a PCI host bridge's bus, as Linux 7.3.8's acpi_pci_root_add()
 // takes it (drivers/acpi/pci_root.c): where its _CRS's bus ranges start, the
 // last one that has buses, else its _BBN, else 0, from_crs telling whether
 // _CRS gave it where it is not NULL. False, logged, where _BBN cannot be

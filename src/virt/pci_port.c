@@ -27,7 +27,7 @@
 #include <virt/pci_plan.h>
 
 // A PCI-to-PCI bridge's header, PCI-to-PCI Bridge Architecture Specification
-// 1.1, 3.2, and the capabilities' registers as Linux 7.3's
+// 1.1, 3.2, and the capabilities' registers as Linux 7.3.8's
 // include/uapi/linux/pci_regs.h lays them out.
 #define CONFIG_SIZE 256
 
@@ -48,7 +48,7 @@
 // PCI_EXP_FLAGS: version 2, the upstream port of a switch, the one kind of
 // bridge below which an OS looks for every device and reaches their extended
 // configuration space: it looks for device 0 alone below a root or downstream
-// port (Linux 7.3's only_one_child() in drivers/pci/probe.c), and for the
+// port (Linux 7.3.8's only_one_child() in drivers/pci/probe.c), and for the
 // space only below a port (its pci_bridge_child_ext_cfg_accessible()).
 #define PCIE_FLAGS ((uint32_t)0x0052)
 #define PCIE_DEVCAP 0x04
@@ -82,7 +82,7 @@
 #define PM_D3HOT 3
 
 // No device of Intel's or AMD's has it in the PCI ID Repository's list of
-// 2026-10-01, nor does a Linux 7.3 quirk match it.
+// 2026-10-01, nor does a Linux 7.3.8 quirk match it.
 #define PORT_DEVICE_ID 0x5242
 
 struct port {

@@ -145,7 +145,7 @@ static void intel_counters(struct pmu_counters *c) {
     }
     c->gp_counters = ((uint32_t)1 << c->legacy_count) - 1;
     // The general counters that CPUID.23H.01H enumerates instead, as Linux
-    // 7.3's update_pmu_cap_from_perfmonext() takes them.
+    // 7.3.8's update_pmu_cap_from_perfmonext() takes them.
     if (cpuid(0, 0).eax >= 0x23 && (cpuid(7, 1).eax & CPUID_7_1_EAX_ARCH_PERFMON_EXT) != 0
      && (cpuid(0x23, 0).eax & CPUID_23_EAX_COUNTERS_SUBLEAF) != 0) {
         c->gp_counters = cpuid(0x23, 1).eax & (((uint32_t)1 << FIXED0) - 1);

@@ -45,8 +45,8 @@
 // before it.
 #define QUERY_VARIABLE_INFO_END \
     (offsetof(struct efi_runtime_services, query_variable_info) + sizeof(efi_query_variable_info))
-// Linux 7.3 keeps at least this much of the variable store free, a figure from
-// Samsung, some of whose machines stop starting with less
+// Linux 7.3.8 keeps at least this much of the variable store free, a figure
+// from Samsung, some of whose machines stop starting with less
 // (arch/x86/platform/efi/quirks.c, efi_query_variable_store()).
 #define STORE_RESERVE 5120
 // More than the store has room for once dummies filled it down to
@@ -250,8 +250,8 @@ static void take(const struct found *f, bool write) {
         size_t corrected = 0;
         size_t failed = 0;
         correct(f->page, f->count, &corrected, &failed);
-        // What the restart did to the log ends it, as Linux 7.3's ramoops ends
-        // its records (fs/pstore/ram_core.c).
+        // What the restart did to the log ends it, as Linux 7.3.8's ramoops
+        // ends its records (fs/pstore/ram_core.c).
         char end[160];
         size_t end_len = 0;
         if (corrected != 0 || failed != 0) {

@@ -236,7 +236,7 @@ static struct vcpu_segment v86_segment(uint16_t selector) {
 
 // Step 9 loads every selector, step 14 the descriptors (SDM 325462-093 Vol.
 // 3A, 10.3), so the registers the switch does not get to keep the new
-// selectors with their old descriptors, as Linux 7.3's KVM leaves them.
+// selectors with their old descriptors, as Linux 7.3.8's KVM leaves them.
 static void set_selector(struct vcpu *v, size_t reg, uint16_t selector) {
     struct vcpu_segment seg;
     vcpu_get_seg(v, reg, &seg);
@@ -246,7 +246,7 @@ static void set_selector(struct vcpu *v, size_t reg, uint16_t selector) {
 
 // Loads the descriptor of a segment register with the checks of SDM 325462-093
 // Vol. 3A, Tables 7-6 and 10-1; data and non-conforming code against CPL and
-// RPL both, as Linux 7.3's KVM and other segment loads check them. They come
+// RPL both, as Linux 7.3.8's KVM and other segment loads check them. They come
 // after the commit point, so the first failure raises its exception in the new
 // task, and the registers after it are left.
 static bool load_seg(struct switcher *s, size_t reg, uint16_t selector, unsigned int cpl) {
@@ -454,7 +454,7 @@ void task_switch(
     // the new task.
     struct vcpu_segment new_tr = { selector, new_attrib | DESC_TYPE_BUSY, new_limit, new_base };
     vcpu_set_seg(v, VCPU_SEG_TR, &new_tr);
-    // As Linux 7.3's KVM has it, a CR3 whose PDPTEs PAE paging refuses stays
+    // As Linux 7.3.8's KVM has it, a CR3 whose PDPTEs PAE paging refuses stays
     // the old task's, with #GP (emulate.c, load_state_from_tss32()).
     if (new32 && (vcpu_cr0(v) & CR0_PG) != 0 && !vmx_load_guest_cr3(cr3, true)) {
         fault(&s, VECTOR_GP, 0);

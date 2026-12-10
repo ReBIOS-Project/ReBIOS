@@ -827,7 +827,7 @@ static bool register_reached(uacpi_object *obj) {
     return true;
 }
 
-// Whether the guest can enter a state of _CST, in the shape Linux 7.3's
+// Whether the guest can enter a state of _CST, in the shape Linux 7.3.8's
 // acpi_processor_evaluate_cst() takes: through MWAIT or a port it gets, and
 // past C1 only where cpu_deep_idle_safe() holds.
 static bool cst_state_usable(uacpi_object *state, bool deep) {
@@ -1991,7 +1991,7 @@ static bool child_named(uacpi_namespace_node *parent, const char *name) {
 }
 
 // The string that Windows Vista's _OSI answers true for, as later Windows and
-// Linux 7.3's ACPICA do too (drivers/acpi/acpica/utosi.c).
+// Linux 7.3.8's ACPICA do too (drivers/acpi/acpica/utosi.c).
 #define OSI_VISTA "Windows 2006"
 
 // Whether a device of the firmware's is there only for an OS that answers _OSI

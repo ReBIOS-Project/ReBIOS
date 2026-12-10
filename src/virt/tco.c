@@ -32,7 +32,7 @@
 // PMBASE and enables its decode in ACPI_CNTL (Intel 6 Series Chipset datasheet
 // 324645-006, 13.1.12, 13.1.13, and 13.9), or at TCOBASE where the SMBus
 // function sets it and enables it in TCOCTL (Intel 600 and 700 Series PCH
-// datasheet volume 2, 680836-005, 6.1.17 and 6.1.18), as Linux 7.3's lpc_ich
+// datasheet volume 2, 680836-005, 6.1.17 and 6.1.18), as Linux 7.3.8's lpc_ich
 // and i2c-i801 find them.
 #define TCO_PORTS 32
 #define LPC_DEVICE 31

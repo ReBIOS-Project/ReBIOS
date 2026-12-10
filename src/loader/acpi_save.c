@@ -44,7 +44,7 @@
 
 // acpidump's text, which acpixtract reads: a line naming each table and its
 // address, a line for each 16 bytes with their offset, the bytes in hex, and
-// the bytes as text, then an empty line (Linux 7.3's acpidump, apdump.c's
+// the bytes as text, then an empty line (Linux 7.3.8's acpidump, apdump.c's
 // ap_dump_table_buffer(), and ACPICA's acpi_ut_dump_buffer_to_file()).
 #define LINE_BYTES 16
 #define HEADER_CHARS 26

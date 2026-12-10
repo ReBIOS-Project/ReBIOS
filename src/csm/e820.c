@@ -170,7 +170,7 @@ bool e820_set_efi_map(
             size = desc.number_of_pages << EFI_PAGE_SHIFT;
         }
         // Neither specific-purpose memory nor memory that cannot be cached
-        // write-back is RAM, as Linux 7.3's do_add_efi_memmap() has it.
+        // write-back is RAM, as Linux 7.3.8's do_add_efi_memmap() has it.
         uint32_t type = efi_type_to_e820(desc.type);
         if (type == E820_RAM
          && ((desc.attribute & EFI_MEMORY_SP) != 0 || (desc.attribute & EFI_MEMORY_WB) == 0)) {

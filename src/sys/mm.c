@@ -221,7 +221,7 @@ static void *heap_table(void) {
 bool mm_map_device(uintptr_t base, size_t size) {
     // Past the processor's physical addresses nothing is, and an entry's
     // address there would set reserved bits (SDM 325462-093 Vol. 3A, 5.5.4,
-    // Table 5-16), so that Linux 7.3's ioremap() refuses one too
+    // Table 5-16), so that Linux 7.3.8's ioremap() refuses one too
     // (arch/x86/mm/ioremap.c, phys_addr_valid()).
     uint64_t width = (uint64_t)1 << cpu_physical_address_bits();
     if (size > width || base > width - size) {

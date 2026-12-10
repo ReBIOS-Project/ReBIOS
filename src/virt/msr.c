@@ -70,7 +70,7 @@
 
 // IA32_MCG_CTL, where IA32_MCG_CAP's MCG_CTL_P says there is one: Intel
 // defines only all 0s and all 1s (SDM 325462-093 Vol. 3B, 18.3.1.3), and a
-// processor may refuse the rest, as Linux 7.3's KVM does Windows NT 4.0's
+// processor may refuse the rest, as Linux 7.3.8's KVM does Windows NT 4.0's
 // 0x00000000ffffffff. The guest keeps what it wrote, and the processor gets
 // the defined value meaning the same. AMD's bits each enable a bank (APM 24593
 // rev. 3.45, 9.3.1.3), so there the guest's value is the processor's.
@@ -140,7 +140,7 @@
 // The microcode update interfaces, which load the update at the linear address
 // written: Intel's trigger, whose writes load nothing in VMX non-root
 // operation (SDM 325462-093 Vol. 3C, 28.3), and AMD's patch loader (Linux
-// 7.3's MSR_AMD64_PATCH_LOADER). The hypervisor loads the guest's for it
+// 7.3.8's MSR_AMD64_PATCH_LOADER). The hypervisor loads the guest's for it
 // (microcode.c).
 #define MSR_IA32_BIOS_UPDT_TRIG 0x79
 #define MSR_AMD_PATCH_LOADER 0xc0010020
@@ -153,7 +153,7 @@
 // type, MONITOR and MWAIT at CPL 3, the 32-bit address wrap, which the
 // emulator follows (insn.c), the effective frequency counters, core
 // performance boost, the instructions retired counter, and machine check
-// status writes, which Linux 7.3's machine check code turns on
+// status writes, which Linux 7.3.8's machine check code turns on
 // (arch/x86/kernel/cpu/mce/amd.c). The bits that change what ReBIOS carries
 // out or needs are the vCPU's own, where the processor has them, at first as
 // the firmware left them: FERR# on x87 errors with CR0.NE set (ferr.c), IGNNE
@@ -196,7 +196,7 @@
 
 // AMD's northbridge configuration (BKDG 31116 rev. 3.62, 42301 rev. 3.14,
 // MSRC001_001F): the processor's, of which the guest may change only
-// EnableCf8ExtCfg, which Linux 7.3 sets on every family for extended
+// EnableCf8ExtCfg, which Linux 7.3.8 sets on every family for extended
 // configuration space through CF8 and CFC (arch/x86/pci/amd_bus.c); the rest
 // sets up the northbridge for all cores.
 #define MSR_AMD_NB_CFG 0xc001001f
@@ -825,7 +825,7 @@ static uint32_t amd_perf_select(size_t counter) {
 }
 
 // What the processor gets for the guest's event select: counting in the guest
-// alone, as Linux 7.3's KVM has it (svm/pmu.c, amd_pmu_set_msr()).
+// alone, as Linux 7.3.8's KVM has it (svm/pmu.c, amd_pmu_set_msr()).
 static uint64_t amd_perf_hardware(struct vcpu *v, uint64_t value) {
     uint64_t hardware = (value & ~PERF_EVT_SEL_HG_ONLY) | PERF_EVT_SEL_GUEST_ONLY;
     if (!pmu_amd_counts_now(v, value)) {
@@ -1031,7 +1031,7 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
                 return false;
             }
             // The processor's own where it reads, also on the models whose
-            // tables in SDM 325462-093 Vol. 4 lack it: Linux 7.3 reads it on
+            // tables in SDM 325462-093 Vol. 4 lack it: Linux 7.3.8 reads it on
             // every Intel processor, unchecked in intel_pstate's
             // core_get_max_pstate_physical().
             *fault = !rdmsr_safe(msr, value);

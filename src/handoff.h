@@ -365,7 +365,7 @@ struct handoff {
     uint16_t bios_year;
     // SMBIOS's system manufacturer, product name, and version, and its
     // baseboard's manufacturer and product, cut short to fit, empty where
-    // there are none, which quirks are matched against as Linux 7.3 matches
+    // there are none, which quirks are matched against as Linux 7.3.8 matches
     // its DMI tables' DMI_SYS_VENDOR, DMI_PRODUCT_NAME, DMI_PRODUCT_VERSION,
     // DMI_BOARD_VENDOR, and DMI_BOARD_NAME.
     char dmi_sys_vendor[HANDOFF_DMI_MAX];
@@ -373,8 +373,8 @@ struct handoff {
     char dmi_product_version[HANDOFF_DMI_MAX];
     char dmi_board_vendor[HANDOFF_DMI_MAX];
     char dmi_board_name[HANDOFF_DMI_MAX];
-    // SMBIOS's system enclosure type, without its lock bit, or 0, as Linux 7.3
-    // matches DMI_CHASSIS_TYPE.
+    // SMBIOS's system enclosure type, without its lock bit, or 0, as Linux
+    // 7.3.8 matches DMI_CHASSIS_TYPE.
     uint8_t dmi_chassis_type;
 
     struct handoff_config config;
@@ -402,8 +402,8 @@ static inline const struct efi_memory_descriptor *handoff_efi_desc(
 }
 
 // Where a descriptor ends, or false where its pages run past the end of the
-// address space, which makes it one that Linux 7.3's efi_memmap_entry_valid()
-// drops.
+// address space, which makes it one that Linux 7.3.8's
+// efi_memmap_entry_valid() drops.
 static inline bool handoff_efi_desc_end(const struct efi_memory_descriptor *d, uint64_t *end) {
     if (d->number_of_pages > (UINT64_MAX - d->physical_start) / EFI_PAGE_SIZE) {
         return false;

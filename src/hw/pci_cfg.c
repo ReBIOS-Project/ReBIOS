@@ -35,11 +35,11 @@
 #include <sys/mm.h>
 #include <sys/x86.h>
 
-// No smaller reserved part of a window is kept, as in Linux 7.3's
+// No smaller reserved part of a window is kept, as in Linux 7.3.8's
 // is_mmconf_reserved().
 #define ECAM_MIN_RESERVED ((uint64_t)16 << 20)
-// Firmware from that year on has its MCFG taken as it is by Linux 7.3's early
-// pci_mmcfg_reserved().
+// Firmware from that year on has its MCFG taken as it is by Linux 7.3.8's
+// early pci_mmcfg_reserved().
 #define ECAM_TRUSTED_YEAR 2016
 
 struct ecam_window {
@@ -209,7 +209,7 @@ void pci_cfg_write(struct pci_cfg_addr addr, uint32_t offset, size_t size, uint3
     spinlock_release(&legacy_lock);
 }
 
-// The types Linux 7.3's do_add_efi_memmap() makes reserved E820 entries.
+// The types Linux 7.3.8's do_add_efi_memmap() makes reserved E820 entries.
 static bool type_reserved(uint32_t type) {
     switch (type) {
         case EFI_LOADER_CODE:
@@ -229,7 +229,7 @@ static bool type_reserved(uint32_t type) {
     }
 }
 
-// Whether reserved descriptors cover all of [base, end), as Linux 7.3's
+// Whether reserved descriptors cover all of [base, end), as Linux 7.3.8's
 // e820__mapped_all() asks of its reserved entries.
 static bool memmap_reserves(uint64_t base, uint64_t end) {
     uint64_t at = base;
@@ -250,7 +250,7 @@ static bool memmap_reserves(uint64_t base, uint64_t end) {
 }
 
 // Whether one EfiMemoryMappedIO descriptor covers all of [base, end), which
-// Linux 7.3's is_efi_mmio() takes for an ECAM reservation where the system
+// Linux 7.3.8's is_efi_mmio() takes for an ECAM reservation where the system
 // board devices make none.
 static bool memmap_mmio(uint64_t base, uint64_t end) {
     const struct efi_memory_descriptor *d;
@@ -273,7 +273,7 @@ static uint64_t window_end(const struct ecam_window *w) {
 }
 
 // Whether something reserves the window's buses, or the first of them in a
-// part no smaller than 16 MiB, to which the window is cut, as Linux 7.3's
+// part no smaller than 16 MiB, to which the window is cut, as Linux 7.3.8's
 // is_mmconf_reserved() does.
 static bool window_reserved(struct ecam_window *w, bool (*reserves)(uint64_t, uint64_t)) {
     uint64_t start = window_start(w);
@@ -307,7 +307,7 @@ static void publish(struct ecam_window *list, size_t count) {
     atomic_store_explicit(&window_count, count, memory_order_release);
 }
 
-// As Linux 7.3's pci_check_type1() has it: CONFIG_ADDRESS holds what is
+// As Linux 7.3.8's pci_check_type1() has it: CONFIG_ADDRESS holds what is
 // written to it, and a device answers on bus 0.
 static bool check_ports(void) {
     spinlock_acquire(&legacy_lock);
@@ -384,7 +384,7 @@ void pci_cfg_init(void) {
         kfree(list);
         return;
     }
-    // Before the namespace can show what reserves ECAM space, Linux 7.3's
+    // Before the namespace can show what reserves ECAM space, Linux 7.3.8's
     // pci_mmcfg_reserved() asks the memory map to only for firmware dated
     // before 2016, an undated one among it, and where the map does not, waits
     // for the system board devices.

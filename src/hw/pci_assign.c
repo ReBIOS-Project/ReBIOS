@@ -35,7 +35,7 @@
 #include <sys/mm.h>
 
 // A BAR the firmware left at 0 is one that an OS assigns itself, as Linux
-// 7.3's pcibios_allocate_dev_resources() leaves such BARs to
+// 7.3.8's pcibios_allocate_dev_resources() leaves such BARs to
 // pci_assign_unassigned_root_bus_resources(). The guest's BARs are ReBIOS's
 // own, so ReBIOS gives these their host addresses in the guest's place.
 
@@ -47,7 +47,7 @@
 // Why a BAR at 0 gets an address.
 #define UNASSIGNED "left unassigned by the firmware"
 
-// The firmware's memory map as Linux 7.3 makes an E820 table of it
+// The firmware's memory map as Linux 7.3.8 makes an E820 table of it
 // (drivers/firmware/efi/libstub/x86-stub.c, setup_e820()): the descriptors of
 // the types it knows, each given an E820 type, adjoining ones of a type
 // merged; without the EfiMemoryMappedIO descriptors of 256 KiB or more, which
@@ -61,12 +61,12 @@
 #define E820_PMEM 7
 #define E820_MMIO_DROPPED 0x40000
 
-// What Linux 7.3's arch_remove_reservations() keeps out of every free range
+// What Linux 7.3.8's arch_remove_reservations() keeps out of every free range
 // that it allocates from: the BIOS area, the top 2 MiB below 4 GiB.
 #define BIOS_ROM_BASE ((uintptr_t)0xffe00000)
 
-// Linux 7.3's E820 clipping of the free ranges in host bridge windows applies
-// to firmware from before this year only (arch/x86/pci/acpi.c,
+// Linux 7.3.8's E820 clipping of the free ranges in host bridge windows
+// applies to firmware from before this year only (arch/x86/pci/acpi.c,
 // pci_acpi_crs_quirks()), as later firmware's reserved ranges may cover whole
 // windows, which then leave no room.
 #define E820_CLIP_YEAR_END 2023
@@ -77,7 +77,7 @@ struct e820_range {
     uint8_t type;
 };
 
-// The machines that Linux 7.3's pci_crs_quirks has set_no_e820() for, whose
+// The machines that Linux 7.3.8's pci_crs_quirks has set_no_e820() for, whose
 // reserved ranges cover whole windows, matched as its DMI_MATCH() matches. An
 // empty string matches anything.
 struct no_e820_quirk {
@@ -97,7 +97,7 @@ static struct e820_range *e820;
 static size_t e820_count;
 static bool e820_clips;
 
-// An E820 type for the descriptor, or 0 for one that Linux 7.3 leaves out.
+// An E820 type for the descriptor, or 0 for one that Linux 7.3.8 leaves out.
 static uint8_t e820_type(const struct efi_memory_descriptor *d, uint64_t size) {
     switch (d->type) {
         case EFI_MEMORY_MAPPED_IO: {
@@ -151,7 +151,7 @@ static bool e820_clips_decide(void) {
          && smbios_dmi_contains(core_handoff->dmi_product_version, q->product_version)
          && smbios_dmi_contains(core_handoff->dmi_board_name, q->board_name)) {
             printf(
-                "PCI: the firmware's memory map does not clip windows, as Linux 7.3 has it for "
+                "PCI: the firmware's memory map does not clip windows, as Linux 7.3.8 has it for "
                 "this machine\n"
             );
             return false;
@@ -160,7 +160,7 @@ static bool e820_clips_decide(void) {
     return true;
 }
 
-// The E820 table, sorted and merged as Linux 7.3's e820__update_table() has
+// The E820 table, sorted and merged as Linux 7.3.8's e820__update_table() has
 // it, made once.
 static void e820_make(void) {
     if (e820 != NULL) {
@@ -225,7 +225,7 @@ static void take_ranges(
     }
 }
 
-// How far Linux 7.3's e820__reserve_resources_late() pads the end of RAM
+// How far Linux 7.3.8's e820__reserve_resources_late() pads the end of RAM
 // there, against firmware that lists no stolen RAM.
 static uint64_t ram_alignment(uint64_t at) {
     if (at < ONE_MIB) {
@@ -238,11 +238,11 @@ static uint64_t ram_alignment(uint64_t at) {
 }
 
 // Takes out of room, for the window [base, end), what of the E820 table blocks
-// Linux 7.3's allocations there: the RAM, ACPI, NVS, and unusable ranges that
-// e820__reserve_resources() makes busy, and any range below 1 MiB; the RAM's
-// ends padded; and the other ranges that lie within the window, short of all
-// of it, which e820__reserve_resources_late() makes its children, where those
-// that hold all of it or overlap an end grow to be its parents and block
+// Linux 7.3.8's allocations there: the RAM, ACPI, NVS, and unusable ranges
+// that e820__reserve_resources() makes busy, and any range below 1 MiB; the
+// RAM's ends padded; and the other ranges that lie within the window, short of
+// all of it, which e820__reserve_resources_late() makes its children, where
+// those that hold all of it or overlap an end grow to be its parents and block
 // nothing (insert_resource_expand_to_fit()).
 static void room_take_e820(struct range_list *room, uintptr_t base, uintptr_t end) {
     e820_make();
@@ -261,7 +261,7 @@ static void room_take_e820(struct range_list *room, uintptr_t base, uintptr_t en
     }
 }
 
-// Clips each free range in room around [base, end) as Linux 7.3's
+// Clips each free range in room around [base, end) as Linux 7.3.8's
 // resource_clip() does, which keeps only the larger part of a range that it
 // overlaps, as Linux holds each free range as one.
 static void room_clip(struct range_list *room, uint64_t base, uint64_t end) {
@@ -283,7 +283,7 @@ static void room_clip(struct range_list *room, uint64_t base, uint64_t end) {
     }
 }
 
-// What Linux 7.3's arch_remove_reservations() keeps out of each free range:
+// What Linux 7.3.8's arch_remove_reservations() keeps out of each free range:
 // the BIOS area, and, where it clips with the firmware's memory map, each of
 // its ranges.
 static void room_reserve(struct range_list *room) {
@@ -322,9 +322,9 @@ static bool assigned(const struct pci_enum_bar *bar) {
 
 // What of the window [base, end) the host has nothing at: no function's BAR,
 // no window of a bridge but those above f, which hold it, no memory of ACPI's
-// devices or of the firmware's memory map as Linux 7.3 keeps out of a window,
-// and not the framebuffer, where they do not move: the BARs of f that moving
-// has a bit for, and the framebuffer in them, do.
+// devices or of the firmware's memory map as Linux 7.3.8 keeps out of a
+// window, and not the framebuffer, where they do not move: the BARs of f that
+// moving has a bit for, and the framebuffer in them, do.
 static void room_find(
     struct range_list *room,
     const struct pci_enum_function *f,
@@ -438,7 +438,7 @@ static const struct pci_host_bridge *host_bridge_of(const struct pci_enum_functi
 
 // An address for size bytes of the BAR at align in a window of the bus that f
 // is on. A prefetchable BAR tries the prefetchable windows first, and one that
-// is not prefetchable takes none of them, as Linux 7.3's
+// is not prefetchable takes none of them, as Linux 7.3.8's
 // pci_bus_alloc_from_region() has it.
 static bool place(
     const struct pci_enum_function *f,
@@ -556,7 +556,7 @@ static bool overlaps(uint64_t base, uint64_t last, uint64_t other, uint64_t size
 }
 
 // Why the address the firmware left in the ROM of f, the function at index, is
-// not one that Linux 7.3 claims for it (arch/x86/pci/i386.c's
+// not one that Linux 7.3.8 claims for it (arch/x86/pci/i386.c's
 // pcibios_allocate_dev_rom_resource()), NULL where it is: in a window of its
 // bus, prefetchable or not, as pci_find_parent_resource() takes either for a
 // ROM, and clear of every BAR, of the windows of the bridges not above f, and
@@ -614,8 +614,8 @@ static const char *rom_unclaimed(const struct pci_enum_function *f, size_t index
 }
 
 // Gives the ROM of f, the function at index, an address where the firmware
-// left it none that Linux 7.3 claims, as Linux then gives it one, with the ROM
-// taken as prefetchable as Linux takes it (drivers/pci/probe.c's
+// left it none that Linux 7.3.8 claims, as Linux then gives it one, with the
+// ROM taken as prefetchable as Linux takes it (drivers/pci/probe.c's
 // pci_read_bases()); else it has none.
 static void rom_assign(struct pci_enum_function *f, size_t index) {
     struct pci_enum_bar *rom = &f->rom;
@@ -669,7 +669,7 @@ void pci_assign_unassigned_bars(void) {
             }
         }
     }
-    // A ROM that is off is optional, as Linux 7.3 has it
+    // A ROM that is off is optional, as Linux 7.3.8 has it
     // (pci_resource_is_optional()): its address comes after every BAR's.
     for (size_t i = 0; i < t->function_count; i++) {
         rom_assign(&t->functions[i], i);
@@ -824,7 +824,7 @@ static void window_write(
     uint32_t reg = which == WINDOW_PREF ? PCI_PREF_MEMORY_BASE : PCI_MEMORY_BASE;
     uint32_t old = pci_cfg_read(p->addr, reg, 4);
     bool wide = which == WINDOW_PREF && (old & 0xf) == PCI_PREF_RANGE_TYPE_64;
-    // The upper limit first, as Linux 7.3's pci_setup_bridge_mmio_pref()
+    // The upper limit first, as Linux 7.3.8's pci_setup_bridge_mmio_pref()
     // writes it: a window that was above 4 GiB, its base then above its limit,
     // decodes nothing until the rest of it is in, rather than a range from
     // below 4 GiB to above it.

@@ -82,7 +82,7 @@
 // The state each VMCB clean bit covers (APM 24593 rev. 3.45, 15.15.3), as
 // ranges of the VMCB, each group clean where the hypervisor left all of it as
 // the last exit did. The TPR and CR2 groups, which entries often change, are
-// always reloaded, as Linux 7.3's KVM does, and so is the CET group.
+// always reloaded, as Linux 7.3.8's KVM does, and so is the CET group.
 static const struct {
     uint16_t offset;
     uint16_t size;
@@ -244,7 +244,7 @@ static void caps_read(struct svm_caps *c) {
     c->vmcb_addr_check = (features & SVM_FEATURE_VMCB_ADDR_CHECK) != 0;
     c->svml = (features & SVM_FEATURE_SVML) != 0;
     c->vnmi = c->vgif && (features & SVM_FEATURE_VNMI) != 0;
-    // AVIC serves only from Zen 4 on, with x2AVIC, as Linux 7.3's KVM has it
+    // AVIC serves only from Zen 4 on, with x2AVIC, as Linux 7.3.8's KVM has it
     // by default (arch/x86/kvm/svm/avic.c, avic_want_avic_enabled(), with
     // arch/x86/kernel/cpu/amd.c's Zen 4 models): Windows hangs at its logo
     // with AVIC on a Zen 3+ processor without x2AVIC.
@@ -252,7 +252,7 @@ static void caps_read(struct svm_caps *c) {
     unsigned int zen = errata_amd_zen();
     c->divider_clear = zen == 1;
     // Not on the Zen 4 models whose virtualised VMLOAD and VMSAVE may reset
-    // the machine, as Linux 7.3 has it (arch/x86/kernel/cpu/amd.c,
+    // the machine, as Linux 7.3.8 has it (arch/x86/kernel/cpu/amd.c,
     // init_amd_zen4()).
     bool vls_broken = signature.family == 0x19
                    && ((signature.model >= 0x18 && signature.model <= 0x1f)
@@ -788,7 +788,7 @@ static void exit_invlpgb(struct vcpu *v) {
         : [rax] "a"(rax), [ecx] "c"(ecx), [asid] "d"(asid)
         : "memory"
     );
-    // A processor whose CPUID claims INVLPGB without having it, as Linux 7.3
+    // A processor whose CPUID claims INVLPGB without having it, as Linux 7.3.8
     // finds of some of Zen 2's (arch/x86/kernel/cpu/amd.c, init_amd_zen2()),
     // has the guest's raise #UD, as on bare metal.
     if (!done) {
@@ -810,7 +810,7 @@ static bool gp_double_faults(uint8_t first) {
 
 // Without the guest VMCB address check, VMRUN, VMLOAD, and VMSAVE raise #GP
 // ahead of their intercepts at addresses the processor reserves, as Linux
-// 7.3's KVM finds (svm.c, gp_interception()): such a #GP of a guest with
+// 7.3.8's KVM finds (svm.c, gp_interception()): such a #GP of a guest with
 // EFER.SVME set, at CPL 0 with a page-aligned rAX, becomes the instruction's
 // exit, whose emulation refuses the address where the #GP was the guest's.
 static void svm_gp_erratum(struct vcpu *v) {

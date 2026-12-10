@@ -196,8 +196,8 @@ struct nvmx {
     // The current VMCS's data, which the processor may keep in itself while it
     // is active (SDM 325462-093 Vol. 3C, 27.11.1): a copy of its region, in
     // cache12, which writes to the region in the guest's memory do not reach,
-    // as Linux 7.3's KVM keeps cached_vmcs12. What VM entry checks of it then
-    // holds for as long as the guest's guest runs. NULL while no VMCS is
+    // as Linux 7.3.8's KVM keeps cached_vmcs12. What VM entry checks of it
+    // then holds for as long as the guest's guest runs. NULL while no VMCS is
     // current.
     uint8_t *vmcs12;
     uint8_t *cache12;
@@ -1133,8 +1133,8 @@ static bool vmwrite_in(struct vcpu *v, uint8_t *vmcs, uint64_t info, uint32_t *w
         return false;
     }
     // Some processors drop the access rights' reserved bits on VMWRITE, as
-    // Linux 7.3's KVM finds, which the shadow VMCS serving the guest's VMREADs
-    // of them then does: so do its other reads.
+    // Linux 7.3.8's KVM finds, which the shadow VMCS serving the guest's
+    // VMREADs of them then does: so do its other reads.
     if (field >= VMCS_GUEST_ES_AR && field <= VMCS_GUEST_TR_AR) {
         value &= AR_WRITABLE;
     }
@@ -1228,7 +1228,7 @@ static const uint16_t exit_fields[] = {
 
 // VMCS shadowing for the guest (SDM 325462-093 Vol. 3C, 27.10): where the
 // processor has it, the guest's VMREADs and VMWRITEs of the fields its
-// hypervisor uses most, as Linux 7.3's KVM chooses them, reach a shadow VMCS
+// hypervisor uses most, as Linux 7.3.8's KVM chooses them, reach a shadow VMCS
 // holding VMCS12's values instead of exiting. Writes of the access rights
 // still exit, and the exit information is read there only where the
 // processor's VMWRITE can load it (IA32_VMX_MISC bit 29).
@@ -1373,8 +1373,8 @@ static bool perf_global_valid(uint64_t value) {
 }
 
 // IA32_SPEC_CTRL without the bits the processor reserves, which a write in the
-// hypervisor checks before the old value goes back, as Linux 7.3's KVM checks
-// it (msrs.c, kvm_spec_ctrl_test_value()).
+// hypervisor checks before the old value goes back, as Linux 7.3.8's KVM
+// checks it (msrs.c, kvm_spec_ctrl_test_value()).
 static bool spec_ctrl_valid(uint64_t value) {
     uint64_t old = rdmsr(MSR_IA32_SPEC_CTRL);
     if (!wrmsr_safe(MSR_IA32_SPEC_CTRL, value)) {
@@ -2578,7 +2578,7 @@ static bool msr_loadable(uint32_t msr, uint32_t reserved) {
 }
 
 // The number of the entry that failed, from 1, or 0; past IA32_VMX_MISC's
-// maximum, as Linux 7.3's KVM has it.
+// maximum, as Linux 7.3.8's KVM has it.
 static uint64_t load_msr_list(struct vcpu *v, uintptr_t address, size_t count) {
     for (size_t i = 0; i < count; i++) {
         const uint8_t *entry = msr_entry(address, i);
@@ -2656,7 +2656,7 @@ static void merge_msr_bitmap(struct nvmx *n, uint64_t proc, uint64_t proc2) {
     }
     // The base bitmap intercepts the x2APIC MSRs, for the guest's local APIC,
     // but for those whose accesses the processor virtualises for the guest
-    // (SDM 325462-093 Vol. 3C, 32.5), as Linux 7.3's KVM has them.
+    // (SDM 325462-093 Vol. 3C, 32.5), as Linux 7.3.8's KVM has them.
     if (bitmap == NULL || (proc2 & PROC2_VIRT_X2APIC) == 0) {
         return;
     }
@@ -3284,7 +3284,7 @@ static void apic_virtualisation(struct nvmx *n, struct apic_controls *c) {
                   & (PROC2_VIRT_APIC_ACCESSES | PROC2_VIRT_X2APIC | PROC2_VIRT_INTR_DELIVERY))
                     == 0) {
             // Nothing uses the page then, which need not be RAM, as Linux
-            // 7.3's KVM has it.
+            // 7.3.8's KVM has it.
             c->proc &= ~(uint64_t)PROC_TPR_SHADOW;
         }
         vmx_write(VMCS_VIRTUAL_APIC_ADDR, address);
@@ -3330,7 +3330,7 @@ static void apic_virtualisation(struct nvmx *n, struct apic_controls *c) {
             pi_vector = (int)get12(n, VMCS_POSTED_INTR_NV);
         } else {
             // Its notifications are the guest's interrupts then, as Linux
-            // 7.3's KVM has it.
+            // 7.3.8's KVM has it.
             c->pin &= ~(uint64_t)PIN_POSTED_INTR;
         }
     }
@@ -3854,7 +3854,7 @@ static void exit_to_l1(
         set12(n, VMCS_EXIT_INTR_INFO, intr_info);
         set12(n, VMCS_EXIT_INTR_ERROR, intr_error);
         // An event the entry was to inject, or one an exit cut short, is the
-        // guest's to inject again, as Linux 7.3's KVM has it.
+        // guest's to inject again, as Linux 7.3.8's KVM has it.
         uint32_t injected = (uint32_t)vmx_read(VMCS_ENTRY_INTR_INFO);
         // With FRED, its event data goes with it (SDM 325462-093 Vol. 3C,
         // 29.6.1.1).
@@ -3976,7 +3976,7 @@ static bool inactive_valid(const struct nvmx *n, uint64_t activity) {
 
 static void vmlaunch(struct vcpu *v, struct nvmx *n, bool resume) {
     const struct nvmx_caps *caps = nc();
-    // A branch retired, whether the entry fails or not, as Linux 7.3's KVM
+    // A branch retired, whether the entry fails or not, as Linux 7.3.8's KVM
     // counts it (vmx/nested.c, nested_vmx_run()); a failure is an instruction
     // retired too.
     pmu_retired(v, 0, 1);
@@ -4248,7 +4248,7 @@ bool nvmx_in_l2(struct vcpu *v) {
 
 // The guest's guest reads the guest's TSC, scaled and offset as VMCS12 says
 // where it uses TSC offsetting (SDM 325462-093 Vol. 3C, 28.3, RDTSC), as Linux
-// 7.3's KVM composes them (kvm_calc_nested_tsc_offset()).
+// 7.3.8's KVM composes them (kvm_calc_nested_tsc_offset()).
 uint64_t nvmx_tsc_offset(struct vcpu *v) {
     struct nvmx *n = v->nvmx;
     if (!nvmx_in_l2(v) || (get12(n, VMCS_PROC_CONTROLS) & PROC_TSC_OFFSETTING) == 0) {
@@ -4789,7 +4789,7 @@ bool nvmx_before_entry(struct vcpu *v) {
     }
     // The guest's events wait for an instruction boundary: past the delivery
     // of what its entry injects, or of what an exit cut short, as on hardware
-    // and in Linux 7.3's KVM. An interrupt of the hypervisor's own then ends
+    // and in Linux 7.3.8's KVM. An interrupt of the hypervisor's own then ends
     // the entry.
     bool waiting = n->run_pending || (v->redeliver & INTR_INFO_VALID) != 0;
     if (!waiting && atomic_exchange_explicit(&v->cpu->init_pending, false, memory_order_acquire)) {

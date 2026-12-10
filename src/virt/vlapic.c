@@ -59,7 +59,7 @@
 #define TIMER_DIVIDE_WRITABLE ((uint32_t)0xb)
 // The bits of x2APIC mode's ICR that raise #GP (SDM 325462-093 Vol. 3A,
 // 13.12.1.3), which its former delivery status bit is left out of, as Linux
-// 7.3's KVM has them (lapic.c, __kvm_x2apic_icr_write()).
+// 7.3.8's KVM has them (lapic.c, __kvm_x2apic_icr_write()).
 #define X2APIC_ICR_RESERVED ((uint64_t)0xfff00000 | (uint64_t)3 << 16 | (uint64_t)1 << 13)
 // What AMD's extended feature register says the space has, each turned on by
 // the control register's bit at its position (APM 24593 rev. 3.46, 16.3.5,
@@ -100,7 +100,7 @@ static const uint32_t lvt_writable[LAPIC_LVT_COUNT] = {
 
 // How AVIC runs a vCPU's local APIC: on its page in xAPIC mode, through its
 // MSRs in x2APIC mode, or, where it cannot, with them emulated but interrupts
-// still delivered from the registers, as the hybrid mode of Linux 7.3's KVM
+// still delivered from the registers, as the hybrid mode of Linux 7.3.8's KVM
 // has it.
 #define AVIC_OFF 0
 #define AVIC_XAPIC 1
@@ -149,7 +149,7 @@ struct vlapic {
     // The timer's mode and divisor as the guest last wrote them, as a register
     // that the processor itself writes before an APIC-write exit (SDM
     // 325462-093 Vol. 3C, 32.4.3.1) or AVIC's trap (APM 24593 rev. 3.46,
-    // 15.29.3.1) holds the new ones already, as Linux 7.3's KVM keeps them
+    // 15.29.3.1) holds the new ones already, as Linux 7.3.8's KVM keeps them
     // (lapic.c, apic_update_lvtt()).
     uint32_t mode_written;
     uint32_t divisor_written;
@@ -355,7 +355,7 @@ static uint64_t *avic_physical_table;
 static uint32_t *avic_logical_table;
 
 // The writes AVIC completes before it exits (APM 24593 rev. 3.45, Table
-// 15-22), as Linux 7.3's KVM has them.
+// 15-22), as Linux 7.3.8's KVM has them.
 static const uint32_t avic_trapped_writes[] = {
     APIC_ID, APIC_EOI, APIC_RRD, APIC_LDR, APIC_DFR, APIC_SVR, APIC_ESR,
     APIC_ICR_LOW, APIC_LVT_TIMER, APIC_LVT_THERMAL, APIC_LVT_PERF,
@@ -779,7 +779,7 @@ static uint32_t timer_current(const struct vlapic *vl) {
     uint64_t now = rdtsc();
     uint64_t deadline = vl->timer_deadline;
     // A period that ended before its expiry was taken has begun the next, as
-    // Linux 7.3's KVM counts it (lapic.c, apic_get_tmcct()).
+    // Linux 7.3.8's KVM counts it (lapic.c, apic_get_tmcct()).
     if (deadline <= now) {
         uint64_t span = timer_span(vl);
         if (timer_mode(vl) != APIC_LVT_TIMER_PERIODIC || span == 0) {
@@ -793,7 +793,7 @@ static uint32_t timer_current(const struct vlapic *vl) {
 }
 
 // Leaving or entering TSC-deadline mode disarms the timer (SDM 325462-093 Vol.
-// 3A, 13.5.4.1), and, as in Linux 7.3's KVM, clears the initial count.
+// 3A, 13.5.4.1), and, as in Linux 7.3.8's KVM, clears the initial count.
 static void timer_mode_changed(struct vlapic *vl, uint32_t old_mode) {
     if ((old_mode == APIC_LVT_TIMER_TSC_DEADLINE)
      != (timer_mode(vl) == APIC_LVT_TIMER_TSC_DEADLINE)) {
@@ -880,7 +880,7 @@ void vlapic_nested_changed(void) {
 // AVIC finds the targets of logical destinations in a table of one vCPU per
 // destination bit, all in the same format (APM 24593 rev. 3.45, 15.29.5.3):
 // built from the software-enabled local APICs' LDRs and DFRs, with whether
-// they fit it, as Linux 7.3's KVM has it.
+// they fit it, as Linux 7.3.8's KVM has it.
 static bool avic_logical_rebuild(void) {
     uint32_t table[AVIC_LOGICAL_ENTRIES] = { 0 };
     int mode = -1;
@@ -1050,7 +1050,7 @@ static void avic_switch(struct vcpu *v, int mode) {
     c->avic_physical_table = (uint64_t)(uintptr_t)avic_physical_table | max_id;
     avic_running(v, mode != AVIC_OFF);
     // The TLB may hold translations of the local APIC's page from before,
-    // which AVIC redirects now or no longer does, as Linux 7.3's KVM finds.
+    // which AVIC redirects now or no longer does, as Linux 7.3.8's KVM finds.
     svm_flush_guest_tlb(v);
     atomic_store_explicit(&vl->avic, mode, memory_order_seq_cst);
 }
@@ -1101,7 +1101,7 @@ static void reset_registers(struct vcpu *v) {
     vl->mode_written = timer_mode(vl);
     vl->divisor_written = timer_divisor(vl);
     if (vl->caps->ext_space) {
-        // 8-bit APIC IDs stay on: a legacy BIOS turns them on, Linux 7.3
+        // 8-bit APIC IDs stay on: a legacy BIOS turns them on, Linux 7.3.8
         // never, and starting the APs in xAPIC mode needs them where an APIC
         // ID reaches Fh.
         regs_set(vl, APIC_EXT_CONTROL, regs_get(vl, APIC_EXT_CONTROL) & EXT_APIC_ID);
@@ -1110,8 +1110,8 @@ static void reset_registers(struct vcpu *v) {
             regs_set(vl, ier_reg(i), 0xffffffff);
         }
         // Masked, as PPR 57238 rev. 0.49 has them, where APM 24593 rev. 3.46's
-        // Table 16-2 has 0, which Linux 7.3 takes for an entry in use (apic.c,
-        // eilvt_entry_is_changeable()).
+        // Table 16-2 has 0, which Linux 7.3.8 takes for an entry in use
+        // (apic.c, eilvt_entry_is_changeable()).
         for (size_t i = 0; i < vl->caps->eilvt_count; i++) {
             regs_set(vl, eilvt_reg(i), APIC_LVT_MASKED);
         }
@@ -1188,7 +1188,7 @@ void vlapic_power_on(struct vcpu *v) {
         c->avic_logical_table = (uint64_t)(uintptr_t)avic_logical_table;
         c->avic_physical_table = (uint64_t)(uintptr_t)avic_physical_table | AVIC_MAX_ID;
         // Broadcasts skip the vCPUs without one, rather than exit, as Linux
-        // 7.3's KVM finds.
+        // 7.3.8's KVM finds.
         if (vl->id <= X2AVIC_MAX_ID) {
             atomic_store_explicit(
                 (_Atomic(uint64_t) *)&avic_physical_table[vl->id],
@@ -1797,7 +1797,7 @@ static bool matches(const struct vlapic *target, uint32_t dest, bool logical, bo
             return (dest & 0xf) == 0xf || (dest & 0xf) == (target->id & 0xf);
         }
         // The whole ID, which only one in x2APIC mode can have past FFh, as
-        // Linux 7.3's KVM matches it (lapic.c,
+        // Linux 7.3.8's KVM matches it (lapic.c,
         // kvm_apic_match_physical_addr()).
         return dest == XAPIC_BROADCAST || dest == target->id;
     }
@@ -1820,7 +1820,7 @@ static bool matches(const struct vlapic *target, uint32_t dest, bool logical, bo
 }
 
 // A lowest priority interrupt goes to a processor whose local APIC takes
-// interrupts, as Linux 7.3's KVM picks among them (lapic.c,
+// interrupts, as Linux 7.3.8's KVM picks among them (lapic.c,
 // __kvm_irq_delivery_to_apic()).
 static bool lowest_candidate(const struct vlapic *vl) {
     return enabled(vl) && sw_enabled(vl);
@@ -1847,8 +1847,8 @@ void vlapic_deliver_external(
 }
 
 static void deliver(struct vcpu *from, struct vcpu *to, uint32_t command) {
-    // A globally disabled local APIC takes no messages, as Linux 7.3's KVM has
-    // it (lapic.c, __kvm_irq_delivery_to_apic()).
+    // A globally disabled local APIC takes no messages, as Linux 7.3.8's KVM
+    // has it (lapic.c, __kvm_irq_delivery_to_apic()).
     if (!enabled(to->vlapic)) {
         return;
     }
@@ -1943,7 +1943,7 @@ void vlapic_deliver_message(
 }
 
 // The destination mode as the address's DM bit says and RH as lowest priority,
-// as Linux 7.3's KVM takes them (irq.c, kvm_msi_to_lapic_irq(); lapic.c,
+// as Linux 7.3.8's KVM takes them (irq.c, kvm_msi_to_lapic_irq(); lapic.c,
 // kvm_lowest_prio_delivery()).
 void vlapic_deliver_msi(uint32_t address, uint32_t data) {
     uint32_t mode = data & ICR_DELIVERY_MASK;
@@ -2039,7 +2039,7 @@ static void send_ipi(struct vcpu *from, uint32_t dest, uint32_t command) {
     }
     // The INIT level de-assert of old processors does nothing, and from the
     // Pentium 4 on every other INIT is one whatever its level bit (SDM
-    // 325462-093 Vol. 3A, 13.6.1), as Linux 7.3's KVM takes them (lapic.c,
+    // 325462-093 Vol. 3A, 13.6.1), as Linux 7.3.8's KVM takes them (lapic.c,
     // __apic_accept_irq()).
     if (mode == ICR_DELIVERY_INIT && (command & ICR_LEVEL) != 0 && (command & ICR_ASSERT) == 0) {
         return;
@@ -2366,7 +2366,7 @@ void vlapic_avic_ipi_exit(struct vcpu *v, uint64_t info1, uint64_t info2) {
     // A vector of 0-15, which is the sender's error and its targets' (APM
     // 24593 rev. 3.46, 15.29.9.1 and 16.4.6): from the ICR, but for x2AVIC's
     // SELF_IPI writes, which leave none to tell them by (15.29.10), as Linux
-    // 7.3's KVM finds, and which the WRMSR's registers tell instead.
+    // 7.3.8's KVM finds, and which the WRMSR's registers tell instead.
     bool self_ipi = x2apic(vl) && (uint32_t)v->gprs.rcx == MSR_X2APIC_SELF_IPI;
     if (id == SVM_AVIC_IPI_BAD_VECTOR && self_ipi) {
         apic_error(v, ESR_SEND_ILLEGAL_VECTOR);
@@ -2377,7 +2377,7 @@ void vlapic_avic_ipi_exit(struct vcpu *v, uint64_t info1, uint64_t info2) {
         printf("AVIC found no backing page for IPI %#x to %#x\n", low, dest);
     }
     // Kinds and targets AVIC does not deliver, with none of their requests
-    // set, the write done but maybe not its delivery status, as Linux 7.3's
+    // set, the write done but maybe not its delivery status, as Linux 7.3.8's
     // KVM finds.
     regs_set(vl, APIC_ICR_LOW, low & ~ICR_PENDING);
     send_ipi(v, dest, low);

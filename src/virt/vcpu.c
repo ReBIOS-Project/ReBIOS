@@ -1264,7 +1264,7 @@ bool vcpu_stepped(struct vcpu *v) {
 void vcpu_advance(struct vcpu *v, size_t length) {
     uintptr_t rip = vcpu_rip(v);
     uint64_t next = rip + length;
-    // Outside 64-bit mode RIP wraps at 4 GiB, as Linux 7.3's KVM has it
+    // Outside 64-bit mode RIP wraps at 4 GiB, as Linux 7.3.8's KVM has it
     // (vmx.c, skip_emulated_instruction()); a 32-bit guest with a wider one is
     // unpredictable on AMD's Family 19h (erratum 1393, 57095 rev. 1.05).
     if ((next >> 32) != (rip >> 32)) {

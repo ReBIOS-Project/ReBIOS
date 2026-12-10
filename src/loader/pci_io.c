@@ -29,7 +29,7 @@
 // A 16550 UART's registers.
 #define UART_REGISTERS 8
 
-// Linux 7.3's include/uapi/linux/pci_regs.h, PCI_EXP_FLAGS.
+// Linux 7.3.8's include/uapi/linux/pci_regs.h, PCI_EXP_FLAGS.
 #define PCI_EXPRESS_FLAGS_TYPE 0x00f0
 #define PCI_EXPRESS_TYPE_ROOT_PORT 0x0040
 #define PCI_EXPRESS_TYPE_DOWNSTREAM 0x0060

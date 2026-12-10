@@ -50,7 +50,7 @@
 // collects the store's garbage, which rewrites the whole store
 // (edk2-stable202611, MdeModulePkg/Universal/Variable/RuntimeDxe/Variable.c,
 // Reclaim()): EDK2's before ExitBootServices() alone, and others also where a
-// write does not fit, as Linux 7.3 has them do
+// write does not fit, as Linux 7.3.8 has them do
 // (arch/x86/platform/efi/quirks.c, efi_query_variable_store()). The loader
 // asks for that at each start that deleted an earlier start's log
 // (loader/last_log.c), and here only the last save asks for it, the others
@@ -61,8 +61,8 @@
 #define LAST_ROOM 8192
 // The least room worth a variable.
 #define SAVE_MIN 1024
-// Linux 7.3 keeps at least this much of the variable store free, a figure from
-// Samsung, some of whose machines stop starting with less
+// Linux 7.3.8 keeps at least this much of the variable store free, a figure
+// from Samsung, some of whose machines stop starting with less
 // (arch/x86/platform/efi/quirks.c, efi_query_variable_store()).
 #define STORE_RESERVE 5120
 #define ATTRIBUTES \
@@ -87,7 +87,7 @@ static size_t saves;
 static _Atomic(bool) due;
 
 // How many bytes, want at most, a variable named name_size bytes may hold with
-// kept bytes of the store left for later, in *size, as Linux 7.3's
+// kept bytes of the store left for later, in *size, as Linux 7.3.8's
 // efi_query_variable_store() decides, the name counted with the data: 0 where
 // the write would leave less than STORE_RESERVE free. With collect, where a
 // write of want bytes would leave too little, a write too large to fit, which

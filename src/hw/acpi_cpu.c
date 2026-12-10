@@ -35,7 +35,7 @@
 #include <sys/x86.h>
 
 // What the OS tells the firmware it does with the processors, in Intel's
-// processor vendor-specific ACPI interface, as Linux 7.3's
+// processor vendor-specific ACPI interface, as Linux 7.3.8's
 // arch_acpi_set_proc_cap_bits() sets the bits that its
 // include/acpi/proc_cap_intel.h names: C-states, through HLT, and through
 // MWAIT where the processor has it, T-states, coordinated by software, and
@@ -64,7 +64,7 @@
 #define OSC_REVISION 1
 #define OSC_DWORDS 2
 // The one error that fails an _OSC request without the query flag, as Linux
-// 7.3's acpi_osc_error_check() has it.
+// 7.3.8's acpi_osc_error_check() has it.
 #define OSC_INVALID_UUID 0x00000004
 
 // 4077A616-290C-47BE-9EBD-D87058713953, the processors' _OSC, in ToUUID's byte
@@ -75,7 +75,7 @@ static const uint8_t osc_uuid[] = {
 
 static const char *const processor_device_ids[] = { "ACPI0007", NULL };
 
-// The processors that the MADT has enabled, as Linux 7.3's
+// The processors that the MADT has enabled, as Linux 7.3.8's
 // processor_physically_present() finds them: Processor objects by their
 // processor ID, processor devices by their _UID.
 struct processors {
@@ -152,8 +152,9 @@ static uint32_t capabilities(void) {
     return caps;
 }
 
-// Whether the processor's _OSC took the request, as Linux 7.3's acpi_run_osc()
-// asks: a buffer of the request's size back, without the invalid UUID bit.
+// Whether the processor's _OSC took the request, as Linux 7.3.8's
+// acpi_run_osc() asks: a buffer of the request's size back, without the
+// invalid UUID bit.
 static bool run_osc(uacpi_namespace_node *node, uint32_t capability_bits) {
     uint32_t caps[OSC_DWORDS] = { 0, capability_bits };
     uacpi_data_view uuid = { .const_bytes = osc_uuid, .length = sizeof(osc_uuid) };
@@ -197,8 +198,8 @@ static void run_pdc(uacpi_namespace_node *node, uint32_t capability_bits) {
 }
 
 // Tells the firmware that the guest manages the processors' power, as Linux
-// 7.3 does: through every processor's _OSC, else through their _PDC on Intel's
-// processors.
+// 7.3.8 does: through every processor's _OSC, else through their _PDC on
+// Intel's processors.
 static void tell_firmware(const struct processors *p) {
     if (p->count == 0) {
         return;
@@ -271,7 +272,7 @@ static bool smi_command(uint8_t value) {
 
 // The FADT's PSTATE_CNT tells the firmware that the OS takes over the
 // P-states, and its CST_CNT that the OS takes the C-states from _CST, with
-// their change notifications (ACPI 6.6, Table 5.9), as Linux 7.3's
+// their change notifications (ACPI 6.6, Table 5.9), as Linux 7.3.8's
 // acpi_processor_pstate_control() and acpi_processor_claim_cst_control() write
 // them once they have those.
 static void take_over(const struct processors *p, bool pstates) {

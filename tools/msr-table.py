@@ -338,7 +338,7 @@ AMD_KINDS = [
 # 5.09.23, G-2); LS_CFG, Family 17h's speculative store bypass disable (124441
 # rev. 5.21.18); EX_CFG, which system software sets for erratum 1100 of Family
 # 17h models 00h-0Fh (revision guide 55449 rev. 1.21); and those AMD's errata
-# fixes and mitigations in Linux 7.3 set (arch/x86/kernel/cpu/amd.c, bugs.c):
+# fixes and mitigations in Linux 7.3.8 set (arch/x86/kernel/cpu/amd.c, bugs.c):
 # FP_CFG's Zen 1 denormal fix, BP_CFG (C001_102E) on Zen 2 to 5, and Zen 2's
 # C001_10E3.
 AMD_EXTRA = [

@@ -54,7 +54,7 @@
 #define REG_STATUS 0x2020
 #define REG_GA_LOG_HEAD 0x2040
 #define REG_GA_LOG_TAIL 0x2048
-// The most of the registers that Linux 7.3 maps, the performance counters'
+// The most of the registers that Linux 7.3.8 maps, the performance counters'
 // among them (drivers/iommu/amd/amd_iommu_types.h, MMIO_REG_END_OFFSET).
 #define REGS_SIZE 0x80000
 
@@ -175,7 +175,7 @@
 #define CMD_PAGES_PDE ((uint32_t)1 << 1)
 
 #define TIMEOUT_NS ((uint64_t)1000000000)
-// As long as Linux 7.3's iommu_ga_log_enable() waits for the log to start.
+// As long as Linux 7.3.8's iommu_ga_log_enable() waits for the log to start.
 #define GA_LOG_TIMEOUT_NS ((uint64_t)20000000)
 
 struct rd890_saved;
@@ -282,12 +282,12 @@ static void erratum_746(struct pci_cfg_addr a) {
 }
 
 // The RD890, whose firmware may not set its IOMMU up again entirely when the
-// machine wakes, so that what it had is saved and put back, as Linux 7.3 does
-// (drivers/iommu/amd/init.c, Copyright (C) 2007-2010 Advanced Micro Devices,
-// Inc.: iommu_init_pci() and iommu_apply_resume_quirks()): the IOMMU's enable
-// in the northbridge's indirect register 75h, the base address in its
-// capability block, which a write of bit 0 locks, and its L1 and L2 indirect
-// registers.
+// machine wakes, so that what it had is saved and put back, as Linux 7.3.8
+// does (drivers/iommu/amd/init.c, Copyright (C) 2007-2010 Advanced Micro
+// Devices, Inc.: iommu_init_pci() and iommu_apply_resume_quirks()): the
+// IOMMU's enable in the northbridge's indirect register 75h, the base address
+// in its capability block, which a write of bit 0 locks, and its L1 and L2
+// indirect registers.
 #define DEVICE_RD890_IOMMU 0x5a23
 #define CAP_BASE_LOW 0x04
 #define CAP_BASE_HIGH 0x08
@@ -649,8 +649,8 @@ void amdvi_enable(uintptr_t root) {
 
 // The unit's own interrupts, which it sends unremapped through its function's
 // MSI capability (AMD IOMMU 48882 rev. 3.11, Capability Offset 10h), as Linux
-// 7.3 has them without the units' x2APIC support: fixed, to the processor with
-// the APIC ID, at vector.
+// 7.3.8 has them without the units' x2APIC support: fixed, to the processor
+// with the APIC ID, at vector.
 static bool unit_msi(const struct amdvi_unit *u, uint32_t apic_id, uint8_t vector) {
     const struct pci_enum_function *f = pci_enum_find(u->function);
     if (f == NULL || f->msi_cap == 0 || apic_id > MAX_DEST_ID) {
@@ -674,8 +674,8 @@ static bool unit_msi(const struct amdvi_unit *u, uint32_t apic_id, uint8_t vecto
     return true;
 }
 
-// The GA log, started as Linux 7.3's iommu_ga_log_enable() starts it, with the
-// unit interrupting for its entries, by its XT register with IntCapXTEn.
+// The GA log, started as Linux 7.3.8's iommu_ga_log_enable() starts it, with
+// the unit interrupting for its entries, by its XT register with IntCapXTEn.
 static bool ga_log_start(struct amdvi_unit *u, uint32_t apic_id, uint8_t vector) {
     if (xt) {
         uint64_t interrupt = (uint64_t)(apic_id & 0xffffff) << XT_INTERRUPT_DEST_SHIFT
@@ -718,7 +718,7 @@ static bool ga_log_start(struct amdvi_unit *u, uint32_t apic_id, uint8_t vector)
 // The I/O APICs' interrupts come through the IOMMUs as well, so remapping
 // needs their device IDs, and the southbridge's I/O APIC, the one with GSI
 // base 0, to have the FCH's, an SMBus controller's or an ISA bridge's, as
-// Linux 7.3's check_ioapic_information() and check_sb_ioapic() ask: firmware
+// Linux 7.3.8's check_ioapic_information() and check_sb_ioapic() ask: firmware
 // that gives it a wrong one is common.
 void amdvi_remap_start(bool guest_vapic, uint8_t vector) {
     bool southbridge = false;
@@ -808,7 +808,7 @@ void amdvi_suspend(void) {
 
 // The units as amdvi_start(), amdvi_enable(), and amdvi_remap_start() set
 // them, once sleeping reset them: the same device table, command buffers,
-// event logs, remapping modes, and GA logs (Linux 7.3's amd_iommu_resume()).
+// event logs, remapping modes, and GA logs (Linux 7.3.8's amd_iommu_resume()).
 void amdvi_resume(void) {
     for (size_t i = 0; i < unit_count; i++) {
         struct amdvi_unit *u = &units[i];
@@ -862,7 +862,7 @@ static void alias_add(uint16_t *ids, size_t *n, uint16_t id) {
 
 // The requester IDs a device's messages may come with: its own, the IVRS
 // alias, and those of the bridges above it that pass requests on as their own,
-// PCI Express to PCI bridges with their secondary bus number, as Linux 7.3's
+// PCI Express to PCI bridges with their secondary bus number, as Linux 7.3.8's
 // pci_for_each_dma_alias() walks them; conventional bridges count both ways,
 // as some PCI Express to PCI bridges have no PCI Express capability.
 static unsigned int aliases(uint16_t id, uint16_t *ids) {
@@ -1140,10 +1140,10 @@ void amdvi_running(uint32_t tag, bool running) {
 
 // The interrupt status is cleared before the entries before it are read, so
 // that an entry after them interrupts again, until it reads as clear, as Linux
-// 7.3's amd_iommu_handle_irq() does for erratum ERBT1312: false where it may
+// 7.3.8's amd_iommu_handle_irq() does for erratum ERBT1312: false where it may
 // still be set. An overflow loses entries, so every vCPU wakes, and logging
-// restarts where it stopped (AMD IOMMU 48882 rev. 3.11, 2.7.4), as Linux 7.3's
-// amd_iommu_restart_log() restarts it.
+// restarts where it stopped (AMD IOMMU 48882 rev. 3.11, 2.7.4), as Linux
+// 7.3.8's amd_iommu_restart_log() restarts it.
 static bool ga_drain(struct amdvi_unit *u, void (*woken)(uint32_t tag)) {
     for (size_t round = 0; round < GA_ROUNDS; round++) {
         uint64_t status = reg_read(u, REG_STATUS);
@@ -1258,7 +1258,7 @@ size_t amdvi_report_faults(size_t limit) {
             continue;
         }
         // An overflow stops the log, which only EventLogEn going from 0 to 1
-        // starts again (AMD IOMMU 48882 rev. 3.11, 2.5.1), as Linux 7.3's
+        // starts again (AMD IOMMU 48882 rev. 3.11, 2.5.1), as Linux 7.3.8's
         // amd_iommu_restart_log() has it.
         uint64_t control = reg_read(u, REG_CONTROL);
         bool stopped = (reg_read(u, REG_STATUS) & STATUS_EVENT_LOG_RUN) == 0;

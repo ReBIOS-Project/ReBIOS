@@ -25,7 +25,7 @@
 #define PM_TIMER_HZ 3579545
 
 // Finds the PM timer that the FADT gives, and checks that it counts, as Linux
-// 7.3's acpi_pm.c does (init_acpi_pm_clocksource()). Needs acpi_init().
+// 7.3.8's acpi_pm.c does (init_acpi_pm_clocksource()). Needs acpi_init().
 void pm_timer_init(void);
 // Its port, 0 where there is none.
 uint16_t pm_timer_port(void);

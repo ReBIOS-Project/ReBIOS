@@ -153,7 +153,7 @@ static uint32_t asserted_inputs;
 
 // The 8259's output, which reaches every processor's LINT0: entries that ask
 // for an NMI or a vector take its rising edges, from low or through a pulse's
-// new edge, as Linux 7.3's KVM has the PIT's ticks take them for old Linux's
+// new edge, as Linux 7.3.8's KVM has the PIT's ticks take them for old Linux's
 // NMI watchdog (arch/x86/kvm/i8254.c, pit_do_work()).
 static void extint_follow(bool rose) {
     bool now = pic_output();
@@ -195,7 +195,7 @@ static void override(const struct acpi_madt_interrupt_source_override *iso) {
     r->irq = iso->source;
     r->host_irq = iso->source;
     // What conforms to ISA is active high and edge-triggered, and a reserved
-    // value means active low or level-triggered, as Linux 7.3's
+    // value means active low or level-triggered, as Linux 7.3.8's
     // irq_active_low() and irq_is_level() take them.
     uint16_t polarity = iso->flags & ACPI_MADT_POLARITY_MASK;
     uint16_t triggering = iso->flags & ACPI_MADT_TRIGGERING_MASK;
@@ -743,8 +743,8 @@ bool irq_present_isa(uint32_t gsi, unsigned int irq) {
 void irq_gsi_changed(uint32_t gsi) {
     spinlock_acquire(&lock);
     // An entry made edge-triggered clears its Remote IRR, which software uses
-    // as an EOI where an I/O APIC has no EOI register, as Linux 7.3's KVM has
-    // it (arch/x86/kvm/ioapic.c, ioapic_write_indirect()).
+    // as an EOI where an I/O APIC has no EOI register, as Linux 7.3.8's KVM
+    // has it (arch/x86/kvm/ioapic.c, ioapic_write_indirect()).
     uint64_t vrte;
     struct route *r = route_at(gsi);
     if (r != NULL && vioapic_rte(gsi, &vrte) && (vrte & IOAPIC_RTE_LEVEL) == 0) {
@@ -1073,7 +1073,7 @@ void irq_give_device_lines(void) {
         r->given = true;
         // An Extended Interrupt descriptor says how the 8259 path senses a
         // line in the ISA range, and the guest's ELCR follows, while the MADT
-        // does for an IRQ descriptor's, as Linux 7.3's
+        // does for an IRQ descriptor's, as Linux 7.3.8's
         // acpi_dev_get_irqresource() takes them.
         if (l->gsi && r->irq >= 0) {
             r->level = l->level;

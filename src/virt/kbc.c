@@ -140,7 +140,7 @@ struct vcpu;
 // so that a longer pause is one between packets (Synaptics' PS/2 TouchPad
 // Interfacing Guide 511-000275-01 Rev. B, 3), taken for a keyboard's scan
 // codes too, and how long the devices may take to answer a command, as Linux
-// 7.3's libps2 gives them, and a reset: a mouse 4 s, as Linux has it, and a
+// 7.3.8's libps2 gives them, and a reset: a mouse 4 s, as Linux has it, and a
 // keyboard, which needs at most 500 ms (IBM 84F9735, Keyboard, Basic Assurance
 // Test), a second, so that one that is not there holds USB keys up less.
 #define REAL_GAP_MS 20
@@ -409,7 +409,7 @@ static uint8_t aux_follow(uint8_t byte) {
         return byte;
     }
     bool first = s->left == 0 || after_pause;
-    // As Linux 7.3's psmouse_receive_byte() tells it from a packet.
+    // As Linux 7.3.8's psmouse_receive_byte() tells it from a packet.
     if (!first && s->announcing && byte == MOUSE_ANNOUNCED_LAST) {
         s->left = 0;
         kbc_touchpad_announced();

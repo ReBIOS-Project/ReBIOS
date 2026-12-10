@@ -257,7 +257,7 @@ bool exit_msr_write(struct vcpu *v, uint32_t msr, uint64_t value) {
         }
         uint64_t old = v->vmcb->save.efer;
         // LME changes only while paging is off (APM 24593 rev. 3.46, 14.6.2),
-        // as Linux 7.3's KVM checks (set_efer()).
+        // as Linux 7.3.8's KVM checks (set_efer()).
         if ((vcpu_cr0(v) & CR0_PG) != 0 && ((old ^ value) & EFER_LME) != 0) {
             return false;
         }
@@ -305,8 +305,8 @@ void exit_xsetbv(struct vcpu *v) {
     uint64_t value = ((uint64_t)(uint32_t)v->gprs.rdx << 32) | (uint32_t)v->gprs.rax;
 
     // Only the state components the guest gets, and at CPL 0 alone: SVM's
-    // intercept comes before the processor checks the CPL, as Linux 7.3's KVM
-    // has it (x86.c, kvm_emulate_xsetbv(); svm.c, x86_intercept_map[]).
+    // intercept comes before the processor checks the CPL, as Linux 7.3.8's
+    // KVM has it (x86.c, kvm_emulate_xsetbv(); svm.c, x86_intercept_map[]).
     if (vcpu_cpl(v) != 0 || (index == 0 && (value & ~cpuid_xcr0_allowed()) != 0)
      || !xsetbv_safe(index, value)) {
         vcpu_inject_exception(v, 13, true, 0);

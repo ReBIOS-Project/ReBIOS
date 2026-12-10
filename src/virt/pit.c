@@ -612,7 +612,7 @@ static bool real_pit;
 
 // The chipset's stops interrupting, where it runs: its line stays for the
 // HPET, whose legacy replacement route a guest may use. The count is for the
-// implementations that only heed the mode once one comes, as Linux 7.3's
+// implementations that only heed the mode once one comes, as Linux 7.3.8's
 // clockevent_i8253_disable() has it.
 void pit_host_stop(void) {
     if (!real_pit) {

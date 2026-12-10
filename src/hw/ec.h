@@ -20,7 +20,7 @@
 
 // Handles the embedded controller's address space from before the namespace is
 // loaded, for the AML that its initialisation runs, but runs no _REG yet, as
-// Linux 7.3's acpi_ec_ecdt_probe() does for the ECDT's controller. Accesses
+// Linux 7.3.8's acpi_ec_ecdt_probe() does for the ECDT's controller. Accesses
 // fail until the ECDT, or ec_find(), gives the controller's ports. Between
 // uacpi_initialize() and uacpi_namespace_load().
 void ec_early_init(void);
@@ -31,7 +31,7 @@ void ec_find(void);
 // hypervisor runs: its address space, and its queries, which run the _Qxx
 // methods. Once the namespace's _INI methods have run, as firmware's _REG
 // methods may take what _INI sets up (the OS that \_SB.PCI0._INI reads from
-// _OSI on Lenovo's IdeaPad D330), and as Linux 7.3 runs the embedded
+// _OSI on Lenovo's IdeaPad D330), and as Linux 7.3.8 runs the embedded
 // controller's _REG only after acpi_initialize_objects() (drivers/acpi/bus.c,
 // acpi_bus_init()). With the caller holding acpi_lock().
 void ec_init(void);

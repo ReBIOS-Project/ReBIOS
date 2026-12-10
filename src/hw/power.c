@@ -32,13 +32,13 @@
 #include <sys/x86.h>
 
 #define RESET_WAIT_US 100000
-// How long the keyboard controller gets to take the command, as Linux 7.3's
+// How long the keyboard controller gets to take the command, as Linux 7.3.8's
 // kb_wait() gives it (arch/x86/kernel/reboot.c).
 #define KBC_WAIT_POLLS 0x10000
 #define KBC_POLL_US 2
 
-// What Linux 7.3 writes to the reset control register: a hard reset, and for a
-// cold one, the power cycled.
+// What Linux 7.3.8 writes to the reset control register: a hard reset, and for
+// a cold one, the power cycled.
 #define RST_CNT_WARM (RST_CNT_SYS_RST | RST_CNT_RST_CPU)
 #define RST_CNT_COLD (RST_CNT_SYS_RST | RST_CNT_RST_CPU | RST_CNT_FULL_RST)
 #define RST_CNT_SETUP_US 50
@@ -58,9 +58,9 @@ static void keep(void) {
 
 // ACPI's reset register, then the keyboard controller's reset line where there
 // is a controller, then the reset control register at CF9h where the
-// configuration ports beside it answer, as Linux 7.3 restarts. The firmware's
-// service comes after them, as a Dell Inspiron 7700's jumps to address 2 by
-// now.
+// configuration ports beside it answer, as Linux 7.3.8 restarts. The
+// firmware's service comes after them, as a Dell Inspiron 7700's jumps to
+// address 2 by now.
 void power_reset(bool warm) {
     printf("Resetting the machine\n");
     keep();
@@ -102,14 +102,14 @@ void power_reset(bool warm) {
     x86_halt_forever();
 }
 
-// ACPI's S5, as Linux 7.3 powers off. The firmware's service comes after it,
+// ACPI's S5, as Linux 7.3.8 powers off. The firmware's service comes after it,
 // for the reason it does in power_reset().
 void power_off(void) {
     printf("Powering the machine off\n");
     keep();
     log_keep();
     if (acpi_init()) {
-        // A _PTS that fails stops nothing, as Linux 7.3 ignores what the
+        // A _PTS that fails stops nothing, as Linux 7.3.8 ignores what the
         // preparation returns (acpi_sleep_prepare()); a missing \_S5 leaves no
         // sleep type to enter.
         uacpi_status status = uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5);

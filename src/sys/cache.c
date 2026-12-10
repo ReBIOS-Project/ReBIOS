@@ -57,7 +57,7 @@ struct mtrrs {
 };
 
 // The boot processor's MTRRs, which every other processor must have too (SDM
-// 325462-093 Vol. 3A, 14.11.8), as Linux 7.3 gives them (cacheinfo.c,
+// 325462-093 Vol. 3A, 14.11.8), as Linux 7.3.8 gives them (cacheinfo.c,
 // cache_cpu_init()).
 static bool mtrrs_present;
 static bool fixed_present;
@@ -106,7 +106,7 @@ void cache_cpu_init(uint64_t pat) {
     bool bsp = this_cpu()->bsp;
     // AMD's fixed ranges also say whether their reads and writes reach RAM or
     // memory-mapped I/O, which only firmware is to change, as MtrrFixDramModEn
-    // lets it: cleared, as Linux 7.3 has it (mtrr/generic.c,
+    // lets it: cleared, as Linux 7.3.8 has it (mtrr/generic.c,
     // k8_check_syscfg_dram_mod_en()), copying them leaves those bits alone
     // (APM 24593 rev. 3.46, 7.9.1). Virtual machines may lack the register.
     uint64_t syscfg;

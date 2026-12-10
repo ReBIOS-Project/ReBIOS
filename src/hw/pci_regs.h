@@ -27,7 +27,7 @@
 
 // A function's configuration header (PCI Local Bus Specification 3.0, 6.1 and
 // 6.2) and a bridge's (PCI-to-PCI Bridge Architecture Specification 1.1, 3.2),
-// by the names that Linux 7.3's include/uapi/linux/pci_regs.h gives them.
+// by the names that Linux 7.3.8's include/uapi/linux/pci_regs.h gives them.
 #define PCI_VENDOR_ID 0x00
 #define PCI_DEVICE_ID 0x02
 #define PCI_COMMAND 0x04
@@ -125,7 +125,7 @@
 #define PCI_SRIOV_BAR 0x24
 #define PCI_SRIOV_NUM_BARS 6
 
-// Class codes, by the names that Linux 7.3's include/linux/pci_ids.h gives
+// Class codes, by the names that Linux 7.3.8's include/linux/pci_ids.h gives
 // them, and the subclasses of base classes, after them.
 #define PCI_BASE_CLASS_STORAGE 0x01
 #define PCI_SUBCLASS_STORAGE_IDE 0x01

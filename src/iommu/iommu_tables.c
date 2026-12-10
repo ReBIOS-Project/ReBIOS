@@ -811,7 +811,7 @@ static void range_start_drop(struct range_start *start) {
 }
 
 // The I/O APICs that machines' IVRS tables leave out, and their device IDs, as
-// Linux 7.3 adds them (drivers/iommu/amd/quirks.c, ivrs_quirks[]).
+// Linux 7.3.8 adds them (drivers/iommu/amd/quirks.c, ivrs_quirks[]).
 struct ivrs_ioapic_quirk {
     const char *sys_vendor;
     const char *product_name;

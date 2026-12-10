@@ -219,7 +219,7 @@ static uint8_t fixed_type(const struct mtrr_state *state, uintptr_t gpa, uintptr
     return (uint8_t)(state->fixed[reg] >> (8 * (index % 8)));
 }
 
-// Two variable ranges' types where both hold, as Linux 7.3 combines them
+// Two variable ranges' types where both hold, as Linux 7.3.8 combines them
 // (get_effective_type()), after SDM 325462-093 Vol. 3A, 14.11.4.1.
 static uint8_t overlap_type(uint8_t first, uint8_t second) {
     if (first == MT_UC || second == MT_UC) {
@@ -243,7 +243,7 @@ uint8_t mtrr_type(const struct mtrr_state *state, uintptr_t gpa, uintptr_t limit
         return type;
     }
     // Each variable range from its base, its size from its mask as if the mask
-    // were contiguous, as Linux 7.3 takes it (get_mtrr_size()).
+    // were contiguous, as Linux 7.3.8 takes it (get_mtrr_size()).
     bool matched = false;
     uint8_t type = 0;
     for (size_t i = 0; i < MTRR_VARIABLE_COUNT; i++) {

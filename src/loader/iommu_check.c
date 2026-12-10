@@ -59,7 +59,7 @@
 // for remapping.
 #define GGC_MEMORY_VT_ENABLED 0x800
 
-// Integrated graphics that malfunctions under DMA remapping, which Linux 7.3
+// Integrated graphics that malfunctions under DMA remapping, which Linux 7.3.8
 // therefore leaves untranslated (drivers/iommu/intel/iommu.c,
 // quirk_iommu_igfx() and quirk_calpella_no_shadow_gtt()). ReBIOS cannot: the
 // guest's memory is not where the host's is, so the guest's driver would point
@@ -69,7 +69,7 @@ static const uint16_t broadwell_igfx[] = {
     0x161b, 0x161d, 0x161e, 0x1622, 0x1626, 0x162a, 0x162b, 0x162d, 0x162e,
     0x1632, 0x1636, 0x163a, 0x163b, 0x163d, 0x163e
 };
-// Linux 7.3 names the QM57 and QS57 chipsets it was seen with.
+// Linux 7.3.8 names the QM57 and QS57 chipsets it was seen with.
 #define ARRANDALE_HOST_BRIDGE 0x0044
 static const uint16_t calpella_host_bridges[] = {
     0x0040, 0x0062, 0x006a
@@ -78,7 +78,7 @@ static const uint16_t calpella_host_bridges[] = {
 // The ICH10's HD Audio controller, whose DMA Tylersburg's VTISOCHCTRL, in its
 // System Management Registers' function, sends through the isochronous VT-d
 // unit, unless bit 0 is set, with the TLB entries that bits 4:2 give, in
-// fours. With none, the unit deadlocks under remapping, as Linux 7.3 checks
+// fours. With none, the unit deadlocks under remapping, as Linux 7.3.8 checks
 // (drivers/iommu/intel/iommu.c, check_tylersburg_isoch()) and then leaves the
 // controller untranslated, which ReBIOS cannot do, as the guest's memory is
 // not where the host's is.
@@ -148,8 +148,8 @@ static int iommu_table_check(const uint8_t *table) {
         unusable(dmar ? "its DMAR table is too short" : "its IVRS table is too short");
         return FOUND_UNUSABLE;
     }
-    // Linux 7.3 takes a DMAR whatever its checksum, as ACPICA only warns of a
-    // wrong one (ACPI_CHECKSUM_ABORT), but refuses such an IVRS
+    // Linux 7.3.8 takes a DMAR whatever its checksum, as ACPICA only warns of
+    // a wrong one (ACPI_CHECKSUM_ABORT), but refuses such an IVRS
     // (check_ivrs_checksum()).
     if (checksum8(table, length) != 0) {
         printf("The %.4s table's checksum is wrong\n", (const char *)table);

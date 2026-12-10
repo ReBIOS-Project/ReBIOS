@@ -330,7 +330,7 @@ static uint64_t smbios3_synthesise(const struct smbios3_entry *eps3) {
 }
 
 // The structure table the firmware's identification strings are read from, the
-// 3.x entry point's first, as Linux 7.3's dmi_scan_machine() prefers it.
+// 3.x entry point's first, as Linux 7.3.8's dmi_scan_machine() prefers it.
 static const uint8_t *smbios_structures(uint64_t *size) {
     const struct smbios3_entry *eps3 = config_table_find(&smbios3_guid);
     if (eps3 != NULL && smbios3_check(eps3) == NULL) {
@@ -415,7 +415,7 @@ static bool root_sound(uintptr_t address, const char *signature) {
 }
 
 // The XSDT wherever the RSDP gives one, else the RSDT, whatever their
-// checksums say, as Linux 7.3 takes them (drivers/acpi/acpica/tbutils.c,
+// checksums say, as Linux 7.3.8 takes them (drivers/acpi/acpica/tbutils.c,
 // acpi_tb_parse_root_table()), and NULL where the RSDP gives neither or the
 // root is shorter than its header.
 static const uint8_t *acpi_root(const struct acpi_rsdp *rsdp, size_t *entry_size) {
@@ -646,7 +646,7 @@ static uint8_t chassis_type(void) {
 
 // The string at offset of SMBIOS's first structure of type, cut short to fit:
 // System Information's (DSP0134 3.10.0, 7.2) or Baseboard Information's (7.3,
-// Table 13), as Linux 7.3's dmi_decode() takes them.
+// Table 13), as Linux 7.3.8's dmi_decode() takes them.
 static void dmi_copy(char out[static HANDOFF_DMI_MAX], uint8_t type, uint8_t offset) {
     const char *string = fwtables_smbios_string(type, offset);
     size_t len = 0;
@@ -658,7 +658,7 @@ static void dmi_copy(char out[static HANDOFF_DMI_MAX], uint8_t type, uint8_t off
 }
 
 // The year of the firmware's release date, mm/dd/yy or mm/dd/yyyy (DSP0134
-// 3.9.0, 7.1), read as Linux 7.3's dmi_get_date() reads it: the digits after
+// 3.9.0, 7.1), read as Linux 7.3.8's dmi_get_date() reads it: the digits after
 // the last slash, a one or two-digit year 19xx, but 20xx before 1996.
 static uint16_t bios_year(void) {
     const char *date = fwtables_smbios_string(SMBIOS_TYPE_FIRMWARE, SMBIOS_FIRMWARE_RELEASE_DATE);

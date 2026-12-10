@@ -25,8 +25,8 @@ struct vcpu;
 
 // Clears the CPUID limit and the XD disable Intel's firmware may have set in
 // the boot processor's IA32_MISC_ENABLE, before anything reads CPUID's leaves
-// past 2, as Linux 7.3's intel_unlock_cpuid_leafs() does; the AP start-up code
-// clears them on the other processors. Each keeps what its firmware set.
+// past 2, as Linux 7.3.8's intel_unlock_cpuid_leafs() does; the AP start-up
+// code clears them on the other processors. Each keeps what its firmware set.
 void msr_misc_enable_clear(void);
 
 // The guest gets copies of the MSRs, or of their bits, that would change the

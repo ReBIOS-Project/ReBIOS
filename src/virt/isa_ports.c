@@ -39,13 +39,13 @@
 #include <virt/irq.h>
 #include <virt/vcpu.h>
 
-// The standard PC serial and parallel ports' IDs that Linux 7.3's 8250_pnp and
-// parport_pc drivers take.
+// The standard PC serial and parallel ports' IDs that Linux 7.3.8's 8250_pnp
+// and parport_pc drivers take.
 const char *const isa_ports_ids[] = { "PNP0500", "PNP0501", "PNP0400", "PNP0401", NULL };
 static const char *const serial_ids[] = { "PNP0500", "PNP0501", NULL };
 
 // The ISA IRQ that an OS reading no firmware tables takes a port at a PC's
-// address to interrupt on, as Linux 7.3 has them: serial ports in
+// address to interrupt on, as Linux 7.3.8 has them: serial ports in
 // arch/x86/include/asm/serial.h, and parallel ports as parport_pc.c's Super
 // I/O probe sets them. Of ports that share an IRQ, rank 0 gets it first.
 static const struct {
@@ -251,8 +251,8 @@ static bool current_ports(uacpi_namespace_node *node, struct device_ports *d, bo
     return true;
 }
 
-// An Extended Interrupt descriptor says how its line is wired, as Linux 7.3's
-// acpi_dev_get_irqresource() takes it, while the MADT does for an IRQ
+// An Extended Interrupt descriptor says how its line is wired, as Linux
+// 7.3.8's acpi_dev_get_irqresource() takes it, while the MADT does for an IRQ
 // descriptor's.
 static void give_lines(const struct device_ports *d) {
     for (size_t i = 0; i < d->line_count; i++) {
@@ -354,7 +354,7 @@ static uint64_t field(const uint8_t *p, size_t width) {
 }
 
 // The ports an I/O descriptor of an _SRS template sets, from its minimum, the
-// base that firmware takes, up to end, whatever its maximum, which Linux 7.3
+// base that firmware takes, up to end, whatever its maximum, which Linux 7.3.8
 // gives as the last port: false for a descriptor of anything else.
 static bool template_ports(const uint8_t *r, size_t size, uint64_t *base, uint64_t *end) {
     switch (r[0]) {
@@ -453,7 +453,7 @@ void isa_ports_changed(const void *node) {
 
 // A legacy BIOS turns the channel's decode on, which the firmware may leave
 // off, and which drivers take for the channel's presence: Windows XP's, and
-// Linux 7.3's (ata_piix.c, piix_pata_prereset()).
+// Linux 7.3.8's (ata_piix.c, piix_pata_prereset()).
 static void decode_ide_channel(const struct pci_enum_function *f, uint32_t timing) {
     if (f->vendor_id != PCI_VENDOR_ID_INTEL) {
         return;

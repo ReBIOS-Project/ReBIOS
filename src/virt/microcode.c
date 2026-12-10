@@ -71,7 +71,7 @@ static void refused(const char *vendor, uint64_t address, const char *why) {
 }
 
 // The size of the update whose header is at header, or 0 where its sizes are
-// not an update's: its data has to fit in it, as Linux 7.3's
+// not an update's: its data has to fit in it, as Linux 7.3.8's
 // intel_microcode_sanity_check() has it.
 static size_t intel_total(const uint8_t *header) {
     uint32_t data = read_le32(header + INTEL_DATA_SIZE);
@@ -136,7 +136,7 @@ static void amd_load(struct vcpu *v, uint64_t patch) {
         refused("AMD", patch, "it cannot be read");
     } else {
         wrmsr_safe(MSR_AMD_PATCH_LOADER, (uintptr_t)copy);
-        // Family 17h then drops the patch's translations, as Linux 7.3's
+        // Family 17h then drops the patch's translations, as Linux 7.3.8's
         // __apply_microcode_amd() does.
         if (x86_cpu_signature().family == 0x17) {
             for (uintptr_t page = page_down((uintptr_t)copy); page < (uintptr_t)copy + size;

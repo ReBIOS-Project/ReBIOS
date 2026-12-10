@@ -59,7 +59,7 @@
 #define TSC_RATIO_ONE ((uint64_t)1 << 32)
 #define TSC_RATIO_DEFINED (((uint64_t)1 << 40) - 1)
 
-// The bits EVENTINJ reserves, which VMRUN ignores, as Linux 7.3's KVM has it
+// The bits EVENTINJ reserves, which VMRUN ignores, as Linux 7.3.8's KVM has it
 // (nested.c, __nested_copy_vmcb_control_to_cache()).
 #define EVENT_RESERVED ((uint64_t)0x7ffff000)
 
@@ -524,7 +524,7 @@ void nsvm_sync_gif(struct vcpu *v) {
 // processor where it virtualises them, and so do its CLGI and STGI where it
 // virtualises the global interrupt flag (APM 24593 rev. 3.46, 15.33), but for
 // STGI while the flag holds back an INIT, or an NMI that the processor does
-// not hold back itself: its exit lets that in, as in Linux 7.3's KVM (svm.c,
+// not hold back itself: its exit lets that in, as in Linux 7.3.8's KVM (svm.c,
 // svm_enable_nmi_window()).
 static void l1_intercepts(struct vcpu *v, struct nsvm *n) {
     const uint32_t gif = SVM_INTERCEPT_STGI | SVM_INTERCEPT_CLGI;
@@ -648,8 +648,8 @@ struct cpuid_regs nsvm_cpuid(void) {
 }
 
 // The guest's guest reads the guest's TSC, scaled by the guest's TSC_RATIO and
-// offset by VMCB12 (APM 24593 rev. 3.46, 15.30.5), as Linux 7.3's KVM composes
-// them (kvm_calc_nested_tsc_offset()).
+// offset by VMCB12 (APM 24593 rev. 3.46, 15.30.5), as Linux 7.3.8's KVM
+// composes them (kvm_calc_nested_tsc_offset()).
 uint64_t nsvm_tsc_offset(struct vcpu *v) {
     struct nsvm *n = v->nsvm;
     if (n == NULL || !n->in_l2) {
@@ -1023,7 +1023,7 @@ static void vmrun_failed(struct vcpu *v, struct nsvm *n, struct vmcb *vmcb12) {
 }
 
 // The vectors an exception injected with TYPE 3 may have: those of the
-// exceptions the guest's processor raises, as Linux 7.3's KVM finds them
+// exceptions the guest's processor raises, as Linux 7.3.8's KVM finds them
 // (nested.c, nested_svm_event_inj_valid_exept()), #CP with shadow stacks, and
 // the guest not having SEV-ES (APM 24593 rev. 3.46, 15.20).
 #define INJECTABLE_EXCEPTIONS ((uint32_t)0x500f7dfb)
@@ -1089,7 +1089,7 @@ static bool avic_valid(const struct vmcb_control *c, bool x2) {
 }
 
 // VMRUN's checks of the state it loads (APM 24593 rev. 3.46, 15.5.1, and 15.20
-// for the event it injects), as Linux 7.3's KVM makes them where the manual
+// for the event it injects), as Linux 7.3.8's KVM makes them where the manual
 // leaves them open (nested.c, nested_vmcb_check_controls() and
 // nested_vmcb_check_save()).
 static bool vmcb12_valid(struct vcpu *v, const struct vmcb *vmcb12) {
@@ -1350,7 +1350,7 @@ static uint64_t npt12_walk(
 retry:;
     uintptr_t table;
     // The PDPT of PAE paging, which nested paging reads as it walks (APM 24593
-    // rev. 3.46, 15.25.11), at nCR3 bits 31:5 as Linux 7.3's KVM finds
+    // rev. 3.46, 15.25.11), at nCR3 bits 31:5 as Linux 7.3.8's KVM finds
     // (nested.c, nested_svm_get_tdp_pdptr()).
     if (n->npt_pae) {
         void *at;
@@ -2101,7 +2101,7 @@ static void prepare_vmcb02(struct nsvm *n) {
     c->gaat_pointer = n->gaat ? c12->gaat_pointer : 0;
     c->gaat_prefix_width = n->gaat ? c12->gaat_prefix_width : 0;
     // The predictor's entries from the guest are the guest's guest's to have
-    // cleared, as Linux 7.3's KVM has it (nested.c,
+    // cleared, as Linux 7.3.8's KVM has it (nested.c,
     // nested_vmcb02_prepare_control()).
     c->rap_control = svm_caps()->eraps
                    ? (c12->rap_control & SVM_RAP_ALLOW_LARGER) | SVM_RAP_CLEAR
@@ -2330,7 +2330,8 @@ static void vmrun(struct vcpu *v, struct nsvm *n) {
     n->run_pending = true;
     set_gif(v, n, true);
     // An instruction retired, counted in its guest's mode as the processor
-    // counts it, as Linux 7.3's KVM has it (svm/nested.c, nested_svm_vmrun()).
+    // counts it, as Linux 7.3.8's KVM has it (svm/nested.c,
+    // nested_svm_vmrun()).
     pmu_retired(v, 1, 0);
 }
 
@@ -2356,7 +2357,7 @@ static void vmload_vmsave(struct vcpu *v, bool load) {
 }
 
 // INVLPGA (APM 24593 rev. 3.46, 15.16.2), as a flush of every translation of
-// ECX's ASID, which Linux 7.3's KVM makes for it, INVLPGA having errata on
+// ECX's ASID, which Linux 7.3.8's KVM makes for it, INVLPGA having errata on
 // Genoa and Turin (svm.c, svm_flush_tlb_gva()): of the guest's own, 0, at
 // once, of another at its next VMRUN. ASIDs past those the guest has hold no
 // translations.
@@ -2552,7 +2553,7 @@ static void cr8_access(struct vcpu *v, bool write) {
 // Whether an exit of the guest's guest is the guest's: those the hypervisor's
 // own intercepts make but for VMCB12's, interrupts, NMIs, nested page faults,
 // and what the hypervisor's windows and the guest's guest's CR8 make for the
-// hypervisor (Linux 7.3's KVM, nested.c, nested_svm_exit_special() and
+// hypervisor (Linux 7.3.8's KVM, nested.c, nested_svm_exit_special() and
 // nested_svm_intercept()).
 static bool l1_wants(struct vcpu *v, struct nsvm *n, uint64_t code) {
     struct vmcb_control *c = &v->vmcb->control;
@@ -2845,7 +2846,7 @@ bool nsvm_intercepts_exception(struct vcpu *v, uint8_t vector) {
 // The guest's guest has no instruction that raises again a software event that
 // VMRUN injected, while it is still at VMRUN's RIP: the event goes in again
 // with VMRUN's next RIP, which the exit reset (APM 24593 rev. 3.46, 15.7.1),
-// as Linux 7.3's KVM has it (svm.c, svm_complete_soft_interrupt()).
+// as Linux 7.3.8's KVM has it (svm.c, svm_complete_soft_interrupt()).
 bool nsvm_inject_again(struct vcpu *v, uint64_t event) {
     struct nsvm *n = v->nsvm;
     const uint64_t mask = SVM_EVENT_VALID | SVM_EVENT_TYPE_MASK | SVM_EVENT_VECTOR_MASK;
@@ -2898,7 +2899,7 @@ void nsvm_interrupt_window(struct vcpu *v, bool on) {
     // None opens in the guest's guest while its global interrupt flag holds
     // the guest's interrupts back, which the STGI that sets it, intercepted,
     // ends, or while the guest's IF does where it masks them, as the guest's
-    // guest cannot change it, as Linux 7.3's KVM finds (nested.c,
+    // guest cannot change it, as Linux 7.3.8's KVM finds (nested.c,
     // nested_vmcb02_recalc_intercepts()).
     if (!n->gif
      || ((n->vintr12 & SVM_VINTR_MASKING) != 0 && (n->vmcb01->save.rflags & RFLAGS_IF) == 0)) {
@@ -3053,7 +3054,7 @@ void nsvm_tlbsync(struct vcpu *v) {
 // NMIs stay pending for the guest, interrupts in its local APIC (APM 24593
 // rev. 3.46, 15.13, 15.21.8, and 15.21.9). They wait for an instruction
 // boundary, past the delivery of what VMRUN injects, what an exit cut short,
-// or an exception the hypervisor raised, as on hardware and in Linux 7.3's
+// or an exception the hypervisor raised, as on hardware and in Linux 7.3.8's
 // KVM: an interrupt of the hypervisor's own then ends the entry. Else the
 // guest's guest goes on, taking what the guest does not intercept.
 bool nsvm_before_entry(struct vcpu *v) {

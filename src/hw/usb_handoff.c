@@ -35,10 +35,10 @@
 #define USB_XHCI 0x30
 
 // The firmware gets a second to let go and xHCI controllers 5 seconds to be
-// ready, as Linux 7.3 gives them (drivers/usb/host/pci-quirks.c). Controllers
-// halt within 16 ms (xHCI 1.2, 5.4.1; EHCI 1.0, 2.3.1 has 16 micro-frames), an
-// OHCI reset takes up to 10 us (OHCI 1.0a, 5.1.1.4), allowed thrice as Linux
-// 7.3 does, and a UHCI reset has no stated bound.
+// ready, as Linux 7.3.8 gives them (drivers/usb/host/pci-quirks.c).
+// Controllers halt within 16 ms (xHCI 1.2, 5.4.1; EHCI 1.0, 2.3.1 has 16
+// micro-frames), an OHCI reset takes up to 10 us (OHCI 1.0a, 5.1.1.4), allowed
+// thrice as Linux 7.3.8 does, and a UHCI reset has no stated bound.
 #define RELEASE_US 1000000
 #define XHCI_READY_US 5000000
 #define HALT_US 16000
@@ -158,7 +158,7 @@ static bool ehci_take(struct pci_cfg_addr a, uintptr_t base, struct release *r) 
         }
         if ((cap & 0xff) == EHCI_CAP_LEGACY) {
             if ((cap & USBLEGSUP_BIOS_OWNED) != 0) {
-                // The semaphore's byte alone: Linux 7.3 notes firmware that
+                // The semaphore's byte alone: Linux 7.3.8 notes firmware that
                 // misbehaves when it is set any other way.
                 r->owned = true;
                 pci_cfg_write(a, at + EHCI_LEGSUP_OS_BYTE, 1, 1);

@@ -16,8 +16,8 @@
 // ReBIOS. If not, see <https://www.gnu.org/licenses/>.
 
 // Parts of this file are derived from reed_solomon.c, encode_rs.c, and
-// decode_rs.c, in Linux 7.3's lib/reed_solomon/, for the one code that ReBIOS
-// uses, without erasures:
+// decode_rs.c, in Linux 7.3.8's lib/reed_solomon/, for the one code that
+// ReBIOS uses, without erasures:
 //
 // Copyright 2002, Phil Karn, KA9Q
 //     May be used under the terms of the GNU General Public License (GPL)
@@ -48,7 +48,7 @@ static unsigned int mod_nn(unsigned int x) {
     return x;
 }
 
-// BEGIN Linux 7.3 lib/reed_solomon/reed_solomon.c
+// BEGIN Linux 7.3.8 lib/reed_solomon/reed_solomon.c
 void reed_solomon_init(void) {
     index_of[0] = NN;
     alpha_to[NN] = 0;
@@ -80,9 +80,9 @@ void reed_solomon_init(void) {
         genpoly[i] = index_of[poly[i]];
     }
 }
-// END Linux 7.3 lib/reed_solomon/reed_solomon.c
+// END Linux 7.3.8 lib/reed_solomon/reed_solomon.c
 
-// BEGIN Linux 7.3 lib/reed_solomon/encode_rs.c
+// BEGIN Linux 7.3.8 lib/reed_solomon/encode_rs.c
 void reed_solomon_encode(
     const uint8_t *data,
     size_t size,
@@ -104,9 +104,9 @@ void reed_solomon_encode(
         }
     }
 }
-// END Linux 7.3 lib/reed_solomon/encode_rs.c
+// END Linux 7.3.8 lib/reed_solomon/encode_rs.c
 
-// BEGIN Linux 7.3 lib/reed_solomon/decode_rs.c
+// BEGIN Linux 7.3.8 lib/reed_solomon/decode_rs.c
 bool reed_solomon_decode(
     uint8_t *data,
     size_t size,
@@ -294,7 +294,7 @@ bool reed_solomon_decode(
     *corrected += num_corrected;
     return true;
 }
-// END Linux 7.3 lib/reed_solomon/decode_rs.c
+// END Linux 7.3.8 lib/reed_solomon/decode_rs.c
 
 void reed_solomon_encode_blocks(const uint8_t *data, uint8_t *parity, size_t from, size_t end) {
     for (size_t block = from / REED_SOLOMON_BLOCK; block * REED_SOLOMON_BLOCK < end; block++) {

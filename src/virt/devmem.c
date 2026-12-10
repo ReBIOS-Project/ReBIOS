@@ -41,8 +41,8 @@
 // The largest range a device gets: more is no device's registers.
 #define RANGE_MAX ((size_t)0x4000000)
 // TCG PC Client Platform Firmware Profile 1.06 r52, 9: a TPM's registers at
-// FED40000h-FED44FFFh, which Linux 7.3's drivers/char/tpm/tpm_tis.c also takes
-// them to be at.
+// FED40000h-FED44FFFh, which Linux 7.3.8's drivers/char/tpm/tpm_tis.c also
+// takes them to be at.
 #define TPM_BASE ((uintptr_t)0xfed40000)
 #define TPM_SIZE ((size_t)0x5000)
 

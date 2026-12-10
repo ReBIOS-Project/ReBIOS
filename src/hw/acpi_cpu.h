@@ -22,8 +22,8 @@
 // tells the firmware so, as an OS does through the processors' _OSC, else
 // _PDC, shows the P-states it gives, and hands those and the C-states over
 // through SMI_CMD where the FADT asks for that. Right after the namespace's
-// _INI methods, as Linux 7.3 does (acpi_early_processor_control_setup()), with
-// the ACPI lock held.
+// _INI methods, as Linux 7.3.8 does (acpi_early_processor_control_setup()),
+// with the ACPI lock held.
 void acpi_cpu_init(void);
 
 #endif

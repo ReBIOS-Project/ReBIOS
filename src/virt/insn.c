@@ -345,7 +345,7 @@ bool insn_decode_bytes(struct vcpu *v, const uint8_t *bytes, struct insn *insn) 
     uint32_t cs = vcpu_seg_attrib(v, VCPU_SEG_CS);
     bool long_mode = (vcpu_efer(v) & EFER_LMA) != 0 && (cs & VCPU_SEG_L) != 0;
     // CS's descriptor gives the defaults, in real mode too, where its cached D
-    // bit outlives protected mode, as Linux 7.3's KVM decodes (emulate.c,
+    // bit outlives protected mode, as Linux 7.3.8's KVM decodes (emulate.c,
     // x86_decode_insn()); V86 mode's are 16-bit.
     bool big = (vcpu_rflags(v) & RFLAGS_VM) == 0 && (cs & VCPU_SEG_DB) != 0;
     unsigned int operand = long_mode || big ? 4 : 2;
@@ -1004,7 +1004,7 @@ static bool lass_violation(struct vcpu *v, bool long_mode, uint64_t la) {
 }
 
 // The checks an access of size bytes at offset ea of a segment passes (SDM
-// 325462-093 Vol. 3A, 3.3.7.1, 4.3.2, 5.3, and 5.4), as Linux 7.3's KVM
+// 325462-093 Vol. 3A, 3.3.7.1, 4.3.2, 5.3, and 5.4), as Linux 7.3.8's KVM
 // emulator makes them (emulate.c, __linearize()): in 64-bit mode the address's
 // canonical form; elsewhere, compatibility mode included, the segment's
 // usability, type, and limit, an expand-down one's from above it; and LASS.

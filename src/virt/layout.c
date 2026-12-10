@@ -43,8 +43,8 @@
 // AMD's IOMMUs give guest-physical DMA addresses from FD_0000_0000h to 1 TiB
 // special meanings where they do not ignore the HyperTransport range (AMD
 // IOMMU 48882 rev. 3.11, 2.1.2, Table 3; erratum 1155, 57095 rev. 1.05): the
-// guest has nothing there, as Xen 4.22 keeps dom0 from it and Linux 7.3's AMD
-// IOMMU driver reserves it.
+// guest has nothing there, as Xen 4.22 keeps dom0 from it and Linux 7.3.8's
+// AMD IOMMU driver reserves it.
 #define HT_BASE ((uint64_t)0xfd00000000)
 #define HT_END ((uint64_t)0x10000000000)
 #define VGA_BASE ((uint64_t)0xa0000)
@@ -76,7 +76,7 @@ static size_t identity_count;
 static size_t identity_capacity;
 // The host's memory that the firmware leaves free, in whole pages, but where a
 // descriptor of another type overlaps it: such a range keeps the other type,
-// as Linux 7.3's e820__update_table() resolves overlaps.
+// as Linux 7.3.8's e820__update_table() resolves overlaps.
 static struct range_list host_free;
 // Where the identity ranges are, merged.
 static struct range_list pinned;
@@ -134,9 +134,9 @@ static bool type_is_free(uint32_t type) {
     }
 }
 
-// Free for the guest's RAM, but for what Linux 7.3's do_add_efi_memmap() keeps
-// from its own: specific-purpose memory (UEFI 2.11, 7.2.3), earmarked for
-// particular drivers or applications, and memory that cannot be cached
+// Free for the guest's RAM, but for what Linux 7.3.8's do_add_efi_memmap()
+// keeps from its own: specific-purpose memory (UEFI 2.11, 7.2.3), earmarked
+// for particular drivers or applications, and memory that cannot be cached
 // write-back.
 static bool desc_is_free(const struct efi_memory_descriptor *d) {
     return type_is_free(d->type) && (d->attribute & EFI_MEMORY_SP) == 0

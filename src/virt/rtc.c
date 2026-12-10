@@ -677,16 +677,16 @@ static void rtc_access(
     }
 }
 
-// The CMOS RTC's IDs, as Linux 7.3 takes them (include/linux/acpi.h,
+// The CMOS RTC's IDs, as Linux 7.3.8 takes them (include/linux/acpi.h,
 // ACPI_CMOS_RTC_IDS).
 static const char *const cmos_rtc_ids[] = { "PNP0B00", "PNP0B01", "PNP0B02", NULL };
 
 // Whether the firmware's ACPI says the machine's RTC is at its legacy
 // addresses: an FADT whose CMOS RTC Not Present flag is clear (ACPI 6.6, Table
-// 5.11), as Linux 7.3 takes it (arch/x86/kernel/acpi/boot.c,
+// 5.11), as Linux 7.3.8 takes it (arch/x86/kernel/acpi/boot.c,
 // acpi_parse_fadt()), or, on an FADT from before the flag, which came with
-// revision 5 (Linux 7.3's include/acpi/actbl.h, ACPI_FADT_NO_CMOS_RTC), one of
-// the RTC's devices in the namespace.
+// revision 5 (Linux 7.3.8's include/acpi/actbl.h, ACPI_FADT_NO_CMOS_RTC), one
+// of the RTC's devices in the namespace.
 static bool firmware_lists(void) {
     struct acpi_fadt *fadt;
     if (!acpi_tables_ready() || uacpi_table_fadt(&fadt) != UACPI_STATUS_OK) {

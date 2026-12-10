@@ -41,7 +41,7 @@
 
 static struct spinlock lock;
 // Whether a page fault in the services ended a call to them, which leaves them
-// unusable, as Linux 7.3 takes them to be (quirks.c,
+// unusable, as Linux 7.3.8 takes them to be (quirks.c,
 // efi_crash_gracefully_on_page_fault()).
 static _Atomic(bool) broken;
 static uint8_t *fpu_area;

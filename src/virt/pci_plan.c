@@ -64,12 +64,13 @@
 // PCI memory below.
 #define PLATFORM_BASE ((uint64_t)0xfec00000)
 // Room in each root bus's region below 4 GiB for what the guest's operating
-// system places there itself, such as the windows Linux 7.3 gives each bridge
-// with a hotplug slot, 2 MiB of each kind of memory apiece (drivers/pci/pci.c,
-// DEFAULT_HOTPLUG_MMIO_SIZE and DEFAULT_HOTPLUG_MMIO_PREF_SIZE).
+// system places there itself, such as the windows Linux 7.3.8 gives each
+// bridge with a hotplug slot, 2 MiB of each kind of memory apiece
+// (drivers/pci/pci.c, DEFAULT_HOTPLUG_MMIO_SIZE and
+// DEFAULT_HOTPLUG_MMIO_PREF_SIZE).
 #define SLACK_LOW ((uint64_t)64 << 20)
 // Room above 4 GiB after a root bus's larger BARs, for what 64-bit operating
-// systems place there themselves: Linux 7.3 tries 64-bit BARs and bridge
+// systems place there themselves: Linux 7.3.8 tries 64-bit BARs and bridge
 // windows above 4 GiB first (drivers/pci/bus.c, pci_bus_alloc_resource()).
 #define SLACK_HIGH ((uint64_t)16 << 30)
 

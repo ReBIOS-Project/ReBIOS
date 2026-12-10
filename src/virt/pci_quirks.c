@@ -36,7 +36,7 @@
 
 // NVIDIA's GPUs copy their configuration space into BAR0: its first 256 bytes
 // at 1800h on the NV04 family, all of it at 88000h from the NV40 family on
-// (Linux 7.3's nouveau, drivers/gpu/drm/nouveau/nvkm/subdev/pci/nv04.c and
+// (Linux 7.3.8's nouveau, drivers/gpu/drm/nouveau/nvkm/subdev/pci/nv04.c and
 // nv40.c). The older copy also answers through the VGA ports, after 338h, the
 // offset at 3D0h, then 538h to read or 738h to write go to 3D4h, and through
 // the address and data registers at 8 and Ch of the I/O BAR 5, while the
@@ -68,7 +68,7 @@
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
 // writes the MSI-X table: the data at ERIDR, then the address at ERIAR with
 // ERIAR_MSIX as its type and ERIAR_FLAG to write, which reads back flipped
-// once done. The address is a dword's (ERIAR_ADDR_BYTE_ALIGN in Linux 7.3's
+// once done. The address is a dword's (ERIAR_ADDR_BYTE_ALIGN in Linux 7.3.8's
 // drivers/net/ethernet/realtek/r8169_main.c): one that is not reaches no
 // entry, its write dropped and its read 0.
 #define RTL8168_DEVICE_ID 0x8168

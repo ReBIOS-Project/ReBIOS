@@ -117,7 +117,7 @@ static bool edid_base_valid(const uint8_t *block) {
 
 // Keeps the extension blocks the base block counts and size holds whose bytes
 // sum to 0, or that are the CTA's whatever their sum, and makes the base
-// block's count and checksum match, as Linux 7.3's drm_edid.c has it
+// block's count and checksum match, as Linux 7.3.8's drm_edid.c has it
 // (edid_block_status_valid(), edid_filter_invalid_blocks()).
 static size_t edid_filter(uint8_t *edid, size_t size) {
     size_t count = (size_t)edid[EDID_EXTENSIONS] + 1;

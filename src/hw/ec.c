@@ -56,7 +56,7 @@
 // Queries in a row before the SCI_EVT flag counts as stuck.
 #define EC_QUERY_LIMIT 64
 
-// Milliseconds, as Linux 7.3's EC driver waits for the Global Lock (ec.c,
+// Milliseconds, as Linux 7.3.8's EC driver waits for the Global Lock (ec.c,
 // ACPI_EC_UDELAY_GLK), and forever for the controller's own lock.
 #define EC_GLOBAL_LOCK_TIMEOUT 1000
 #define EC_LOCK_FOREVER 0xffff
@@ -138,7 +138,7 @@ static bool ec_write(uint8_t address, uint8_t value) {
 
 // One transaction with the controller at a time, and the Global Lock with it
 // where the EC's _GLK asks for it, as firmware outside the OS uses the
-// controller too (ACPI 6.6, 6.5.7 and 12.7), taken as Linux 7.3's
+// controller too (ACPI 6.6, 6.5.7 and 12.7), taken as Linux 7.3.8's
 // acpi_ec_transaction() and acpi_ec_space_handler() take them: but where this
 // thread holds the Global Lock already, as AML accessing a field whose
 // LockRule is Lock does, which uacpi_acquire_global_lock() would wait on
@@ -746,7 +746,7 @@ void ec_init(void) {
         return;
     }
     // Events reach the handler once the GPE is enabled, which installing it
-    // does not do, as Linux 7.3's EC driver enables it (ec.c,
+    // does not do, as Linux 7.3.8's EC driver enables it (ec.c,
     // acpi_ec_enable_gpe()), querying an event pending already, which the
     // enable may not signal.
     status = uacpi_enable_gpe(gpe_device, idx);

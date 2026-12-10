@@ -22,7 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// The Reed-Solomon code that Linux 7.3's ramoops keeps what it leaves in
+// The Reed-Solomon code that Linux 7.3.8's ramoops keeps what it leaves in
 // memory across a restart with (fs/pstore/ram_core.c): over GF(2^8), whose
 // polynomial is x^8 + x^4 + x^3 + x^2 + 1, the generator's roots from alpha^0
 // on, and REED_SOLOMON_PARITY bytes of parity, which correct up to half as

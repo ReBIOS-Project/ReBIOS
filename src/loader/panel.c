@@ -24,7 +24,7 @@
 #include <lib/util.h>
 #include <loader/fwtables.h>
 
-// The SMBIOS strings that Linux 7.3's DMI quirks match on
+// The SMBIOS strings that Linux 7.3.8's DMI quirks match on
 // (drivers/firmware/dmi_scan.c, dmi_decode()), by structure type and offset:
 // DMTF DSP0134 3.9.0, Tables 6, 10, and 13.
 #define DMI_BIOS_DATE 0
@@ -60,7 +60,7 @@ struct dmi_match {
 #define DMI_MATCH(field, text) { (field), false, (text) }
 
 // Portrait panels whose firmware gives their framebuffer's size and pitch as
-// if it were landscape, which Linux 7.3 swaps for these models
+// if it were landscape, which Linux 7.3.8 swaps for these models
 // (drivers/firmware/efi/sysfb_efi.c, efifb_dmi_swap_width_height[]). Where
 // width is set, only a framebuffer given as width by height is swapped, and
 // its pitch is that of the panel's memory.
@@ -110,7 +110,7 @@ static const struct swap_quirk swap_quirks[] = {
 };
 
 // Panels mounted turned in their casing, the panel's left or right side at the
-// casing's top, as Linux 7.3 lists them (drivers/gpu/drm/
+// casing's top, as Linux 7.3.8 lists them (drivers/gpu/drm/
 // drm_panel_orientation_quirks.c, orientation_data[], Copyright (C) 2017 Hans
 // de Goede <hdegoede@redhat.com>, MIT), but for the models with no VT-d (Bay
 // Trail and Cherry Trail). A quirk applies only to a panel of its size, and
@@ -420,7 +420,7 @@ static const char *dmi_string(uint8_t field) {
     return fwtables_smbios_string(dmi_fields[field].type, dmi_fields[field].offset);
 }
 
-// As Linux 7.3's dmi_matches(): every match must hold, and a field the
+// As Linux 7.3.8's dmi_matches(): every match must hold, and a field the
 // firmware does not give matches nothing.
 static bool dmi_matches(const struct dmi_match *matches) {
     for (size_t i = 0; i < DMI_MATCHES_MAX && matches[i].text != NULL; i++) {
@@ -442,7 +442,7 @@ void panel_fix_framebuffer(struct handoff_framebuffer *fb) {
         if (!dmi_matches(q->matches)) {
             continue;
         }
-        // The first quirk that matches decides, as when Linux 7.3's
+        // The first quirk that matches decides, as when Linux 7.3.8's
         // dmi_check_system() runs efifb_dmi_swap_width_height[].
         if (q->width != 0 && (fb->width != q->width || fb->height != q->height)) {
             return;
@@ -476,9 +476,9 @@ static bool date_listed(const char *const *dates) {
     return false;
 }
 
-// As Linux 7.3's drm_get_panel_orientation_quirk(), turning the picture as its
-// efifb.c turns the console: clockwise on a right side up panel, anticlockwise
-// on a left side up one.
+// As Linux 7.3.8's drm_get_panel_orientation_quirk(), turning the picture as
+// its efifb.c turns the console: clockwise on a right side up panel,
+// anticlockwise on a left side up one.
 uint8_t panel_rotation(const struct handoff_framebuffer *fb) {
     for (size_t i = 0; i < ARRAY_COUNT(orientation_quirks); i++) {
         const struct orientation_quirk *q = &orientation_quirks[i];

@@ -72,7 +72,7 @@ void event_exit(struct vcpu *v) {
         // Software interrupts and exceptions, and FRED's SYSCALL and SYSENTER,
         // leave RIP at their instruction, which raises them again; those the
         // guest injects into its guest have none, so the guest's guest's go in
-        // again with their length, as Linux 7.3's KVM has it.
+        // again with their length, as Linux 7.3.8's KVM has it.
         unsigned int type = info & EVENT_TYPE_MASK;
         if (type == INTR_TYPE_SW_INTR || type == INTR_TYPE_PRIV_SW_EXCEPTION
          || type == INTR_TYPE_SW_EXCEPTION || type == INTR_TYPE_OTHER_EVENT) {

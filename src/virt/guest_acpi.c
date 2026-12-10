@@ -51,7 +51,7 @@ static const char *const kept[] = { "MSDM", "SLIC", "WAET", "WSMT", "VFCT", "BOO
 // its address.
 #define GAS_SIZE 12
 #define GAS_ADDRESS 4
-// Linux 7.3's include/acpi/actbl3.h, struct acpi_table_spcr, and
+// Linux 7.3.8's include/acpi/actbl3.h, struct acpi_table_spcr, and
 // include/acpi/actbl1.h, struct acpi_table_dbgp: the port's address after the
 // header and the interface type. Its struct acpi_table_dbg2 and struct
 // acpi_dbg2_device: where the devices are and how many, and in each, its

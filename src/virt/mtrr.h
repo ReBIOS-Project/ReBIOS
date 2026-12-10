@@ -53,7 +53,7 @@ struct mtrr_state {
     uint64_t tom2_wb;
 };
 
-// The memory type that state gives gpa, as Linux 7.3 reads MTRRs
+// The memory type that state gives gpa, as Linux 7.3.8 reads MTRRs
 // (arch/x86/kernel/cpu/mtrr/generic.c), and in *end where the range from gpa
 // that it gives the same type ends, up to limit.
 uint8_t mtrr_type(const struct mtrr_state *state, uintptr_t gpa, uintptr_t limit, uintptr_t *end);

@@ -67,7 +67,7 @@ void event_cancel(struct vcpu *v);
 
 // Drops the events not yet delivered, as an INIT does: what the exit's handler
 // injected, a delivery an exit cut short, and NMIs not yet taken, as Linux
-// 7.3's KVM drops its queued exceptions, interrupts, and NMIs at an INIT
+// 7.3.8's KVM drops its queued exceptions, interrupts, and NMIs at an INIT
 // (kvm_vcpu_reset()).
 void event_drop(struct vcpu *v);
 

@@ -48,7 +48,7 @@ _Static_assert(
 
 // SMBIOS 2.1 gave the entry point's length as 1Eh, short of its BCD revision,
 // so 2.1 entry points may say 1Eh or 1Fh (DSP0134 3.9.0, 5.2.1), and Linux
-// 7.3's dmi_present() takes 1Eh to 20h. The intermediate checksum covers 0Fh
+// 7.3.8's dmi_present() takes 1Eh to 20h. The intermediate checksum covers 0Fh
 // bytes from 10h, the BCD revision among them, whatever the length says.
 #define SMBIOS_ENTRY32_MIN_LENGTH 0x1e
 #define SMBIOS_ENTRY32_MAX_LENGTH 0x20
@@ -65,7 +65,7 @@ static inline void smbios_entry32_checksum(struct smbios_entry32 *eps) {
     eps->checksum = (uint8_t)-checksum8(eps, eps->length);
 }
 
-// Whether want is part of a field that the handoff keeps, as Linux 7.3's
+// Whether want is part of a field that the handoff keeps, as Linux 7.3.8's
 // DMI_MATCH() matches.
 static inline bool smbios_dmi_contains(const char *field, const char *want) {
     for (size_t at = 0; field[at] != 0; at++) {

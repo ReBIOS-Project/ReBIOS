@@ -224,7 +224,7 @@ static const uint8_t *host_records(void) {
 }
 
 // What is wrong with the host's table, or NULL: its signature, its sizes
-// against its room, as Linux 7.3's drivers/firmware/google/coreboot_table.c
+// against its room, as Linux 7.3.8's drivers/firmware/google/coreboot_table.c
 // checks them, its checksums, and its records' sizes.
 static const char *table_fault(void) {
     const uint8_t *table = (const uint8_t *)cbtable.host;
@@ -479,7 +479,7 @@ static const struct mmio_ops table_ops = {
     .writes_ignored = true
 };
 
-// A device's first memory resource, as Linux 7.3 gives a platform device its
+// A device's first memory resource, as Linux 7.3.8 gives a platform device its
 // resources from _CRS (drivers/acpi/resource.c).
 struct first_memory {
     bool found;
@@ -623,7 +623,7 @@ void cbtable_build(uint32_t rsdp) {
     gpt_flush();
 
     uint8_t *header = cbtable.page + offset;
-    // As Linux 7.3 reads no more of a table than the room for it holds.
+    // As Linux 7.3.8 reads no more of a table than the room for it holds.
     size_t room = cbtable.room - HEADER_SIZE;
     if (room > cbtable.page_size - offset - HEADER_SIZE) {
         room = cbtable.page_size - offset - HEADER_SIZE;

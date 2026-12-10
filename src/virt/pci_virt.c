@@ -805,9 +805,10 @@ static bool is_kept(struct vfunction *vf, uint32_t reg) {
 // The VGA Enable bit in the value of an access that reaches it on a bridge
 // above the emulated VGA's device, else 0. The guest has its own bit there,
 // set as firmware sets it on the bridges above the VGA it starts: Windows 7
-// does not start a VGA device behind a bridge without it, and Linux 7.3's VGA
-// arbiter gives such a device no legacy resources. The hardware's bit stays as
-// the firmware left it, as the hypervisor answers the legacy ranges itself.
+// does not start a VGA device behind a bridge without it, and Linux 7.3.8's
+// VGA arbiter gives such a device no legacy resources. The hardware's bit
+// stays as the firmware left it, as the hypervisor answers the legacy ranges
+// itself.
 static uint32_t vga_enable_bit(const struct vfunction *vf, uint32_t offset, size_t size) {
     if (vf == NULL || !vf->vga_path || !vga_emulated() || offset > PCI_BRIDGE_CONTROL
      || offset + size <= PCI_BRIDGE_CONTROL) {
@@ -1695,7 +1696,7 @@ static bool in_vf_rebar(const struct vfunction *vf, uint32_t offset) {
 
 // One VF's size of each VF BAR as the physical function's VF Resizable BAR
 // capability sets it on the host, laid out as the Resizable BAR capability is
-// (Linux 7.3's include/uapi/linux/pci_regs.h, PCI_VF_REBAR_CTRL).
+// (Linux 7.3.8's include/uapi/linux/pci_regs.h, PCI_VF_REBAR_CTRL).
 static void vf_rebar_sizes(struct vfunction *pf) {
     const struct pci_enum_function *f = pf->f;
     uint32_t cap = f->vf_rebar_ext_cap;
@@ -1753,7 +1754,7 @@ static uint32_t vf_rebar_read(const struct vfunction *pf, uint32_t offset, size_
 }
 
 // A guest's change of one VF's size of a VF BAR, which the host takes while
-// the guest has VF Enable clear and the size fits, as Linux 7.3's
+// the guest has VF Enable clear and the size fits, as Linux 7.3.8's
 // pci_iov_vf_bar_set_size() makes it with VF MSE clear; the VFs' slices are of
 // the new size from their next enable on. Any other, and writes to the
 // read-only registers, change nothing.
@@ -2135,8 +2136,8 @@ static bool bar_lost(const struct vfunction *vf, size_t k) {
 // D3hot to D0 transition with No_Soft_Reset clear (PCI Bus Power Management
 // Interface Specification 1.2, 3.2.4 and 5.4.1), a function level reset, or a
 // bus reset, the guest restores its own copies and turns decoding back on, as
-// Linux 7.3's pci_restore_state() does, and the host's go back first. Whether
-// they had to.
+// Linux 7.3.8's pci_restore_state() does, and the host's go back first.
+// Whether they had to.
 static bool reset_repair(struct vfunction *vf) {
     struct pci_cfg_addr a = vf->f->addr;
     // A VF's Vendor ID reads as all ones: it is there while VF Enable is set.
