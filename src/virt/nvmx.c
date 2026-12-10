@@ -149,7 +149,7 @@ static const uint16_t fields[] = {
     0x6814, 0x6816, 0x6818, 0x681a, 0x681c, 0x681e, 0x6820, 0x6822, 0x6824,
     0x6826, 0x6828, 0x682a, 0x682c, 0x6c00, 0x6c02, 0x6c04, 0x6c06, 0x6c08,
     0x6c0a, 0x6c0c, 0x6c0e, 0x6c10, 0x6c12, 0x6c14, 0x6c16, 0x6c18, 0x6c1a,
-    0x6c1c
+    0x6c1c, 0x2812
 };
 
 #define FIELD_COUNT ARRAY_COUNT(fields)
@@ -369,11 +369,12 @@ static unsigned int ept02_budget;
    | EXIT_LOAD_EFER | EXIT_SAVE_PREEMPTION_TIMER | EXIT_LOAD_PERF_GLOBAL_CTRL \
    | EXIT_SAVE_PERF_GLOBAL_CTRL | EXIT_CLEAR_LBR_CTL | EXIT_CLEAR_UINV \
    | EXIT_LOAD_CET_STATE | EXIT_LOAD_PKRS | EXIT_ACTIVATE_SECONDARY \
-   | EXIT_DEFAULT1)
+   | EXIT_CLEAR_BNDCFGS | EXIT_DEFAULT1)
 #define ENTRY_EMULATED \
     (ENTRY_LOAD_DEBUG_CONTROLS | ENTRY_IA32E_MODE_GUEST | ENTRY_LOAD_PAT | ENTRY_LOAD_EFER \
    | ENTRY_LOAD_PERF_GLOBAL_CTRL | ENTRY_LOAD_UINV | ENTRY_LOAD_CET_STATE | ENTRY_LOAD_LBR_CTL \
-   | ENTRY_LOAD_PKRS | ENTRY_LOAD_FRED | ENTRY_LOAD_SPEC_CTRL | ENTRY_DEFAULT1)
+   | ENTRY_LOAD_PKRS | ENTRY_LOAD_FRED | ENTRY_LOAD_SPEC_CTRL | ENTRY_LOAD_BNDCFGS \
+   | ENTRY_DEFAULT1)
 
 // IA32_VMX_BASIC (SDM 325462-093 Vol. 3D, A.1): the processor's VMCS revision
 // identifier, the size of ReBIOS's VMCSs, write-back memory, the information
@@ -496,6 +497,11 @@ void nvmx_cpu_init(struct cpu *cpu) {
     if (!vmx_pkrs_switched()) {
         c->cap_true_exit &= ~((uint64_t)EXIT_LOAD_PKRS << 32);
         c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_PKRS << 32);
+    }
+    // Likewise IA32_BNDCFGS, where the guest gets MPX.
+    if (!vmx_mpx_passthrough()) {
+        c->cap_true_exit &= ~((uint64_t)EXIT_CLEAR_BNDCFGS << 32);
+        c->cap_true_entry &= ~((uint64_t)ENTRY_LOAD_BNDCFGS << 32);
     }
     // Likewise IA32_LBR_CTL.
     if (!vmx_lbr_switched()) {
@@ -757,6 +763,10 @@ static bool field_offered(uint32_t field) {
         }
         case VMCS_GUEST_PKRS: {
             return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_PKRS) != 0;
+        }
+        case VMCS_GUEST_BNDCFGS: {
+            return ((uint32_t)(caps->cap_true_entry >> 32) & ENTRY_LOAD_BNDCFGS) != 0
+                || ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_CLEAR_BNDCFGS) != 0;
         }
         case VMCS_HOST_PKRS: {
             return ((uint32_t)(caps->cap_true_exit >> 32) & EXIT_LOAD_PKRS) != 0;
@@ -3528,10 +3538,12 @@ static void write_vmcs02(struct vcpu *v, struct nvmx *n, const struct l1_values 
     vmx_write(VMCS_GUEST_DR7, debug ? get12(n, VMCS_GUEST_DR7) : l1->dr7);
     vmx_write(VMCS_GUEST_DEBUGCTL, debug ? get12(n, VMCS_GUEST_DEBUGCTL) : l1->debugctl);
     vmx_write(VMCS_GUEST_PAT, (entry & ENTRY_LOAD_PAT) != 0 ? get12(n, VMCS_GUEST_PAT) : l1->pat);
-    // The guest has no controls for IA32_BNDCFGS: its guest runs with its
-    // value, and leaves it its own.
+    // The guest's guest runs with the IA32_BNDCFGS its entry loads, or the
+    // guest's own, which the processor checks (SDM 325462-093 Vol. 3C,
+    // 29.3.1.1 and 29.3.2.1).
     if (vmx_mpx_passthrough()) {
-        vmx_write(VMCS_GUEST_BNDCFGS, l1->bndcfgs);
+        bool loaded = (entry & ENTRY_LOAD_BNDCFGS) != 0;
+        vmx_write(VMCS_GUEST_BNDCFGS, loaded ? get12(n, VMCS_GUEST_BNDCFGS) : l1->bndcfgs);
     }
     if (vmx_perf_global_switched()) {
         uint64_t perf = (entry & ENTRY_LOAD_PERF_GLOBAL_CTRL) != 0
@@ -3617,6 +3629,9 @@ static void save_l2_state(struct nvmx *n) {
     }
     if (vmx_lbr_switched()) {
         set12(n, VMCS_GUEST_LBR_CTL, vmx_read(VMCS_GUEST_LBR_CTL));
+    }
+    if (vmx_mpx_passthrough()) {
+        set12(n, VMCS_GUEST_BNDCFGS, vmx_read(VMCS_GUEST_BNDCFGS));
     }
     if (vmx_uinv_switched()) {
         set12(n, VMCS_GUEST_UINV, vmx_read(VMCS_GUEST_UINV));
@@ -3749,6 +3764,10 @@ static void load_l1_host_state(struct vcpu *v, struct nvmx *n, bool nmi) {
     // The guest's IA32_LBR_CTL, which VMCS01 holds while the hypervisor runs.
     if ((exit & EXIT_CLEAR_LBR_CTL) != 0) {
         vmx_write(VMCS_GUEST_LBR_CTL, 0);
+    }
+    // Likewise its IA32_BNDCFGS.
+    if ((exit & EXIT_CLEAR_BNDCFGS) != 0) {
+        vmx_write(VMCS_GUEST_BNDCFGS, 0);
     }
     if ((exit & EXIT_CLEAR_UINV) != 0) {
         wrmsr(MSR_IA32_UINTR_MISC, rdmsr(MSR_IA32_UINTR_MISC) & ~UINTR_MISC_UINV);
@@ -3897,13 +3916,10 @@ static void exit_to_l1(
     vmx_vmcs_swap(v, &n->other);
     n->in_l2 = false;
     n->launching = false;
-    if (vmx_mpx_passthrough()) {
-        vmx_write(VMCS_GUEST_BNDCFGS, bndcfgs);
-    }
-    // The guest's guest's IA32_PAT, IA32_EFER, IA32_PERF_GLOBAL_CTRL, and CET
-    // state stay loaded, but where the entry failed on the guest state, before
-    // loading any (SDM 325462-093 Vol. 3C, 29.8), and the exit loads the
-    // host's only where its controls say (30.5.1).
+    // The guest's guest's IA32_PAT, IA32_EFER, IA32_PERF_GLOBAL_CTRL,
+    // IA32_BNDCFGS, and CET state stay loaded, but where the entry failed on
+    // the guest state, before loading any (SDM 325462-093 Vol. 3C, 29.8), and
+    // the exit loads the host's only where its controls say (30.5.1).
     bool loaded = !failed || (reason & 0xffff) != EXIT_REASON_INVALID_GUEST_STATE;
     if (loaded) {
         vmx_write(VMCS_GUEST_PAT, pat);
@@ -3917,6 +3933,9 @@ static void exit_to_l1(
     }
     if (vmx_lbr_switched() && loaded) {
         vmx_write(VMCS_GUEST_LBR_CTL, lbr_ctl);
+    }
+    if (vmx_mpx_passthrough() && loaded) {
+        vmx_write(VMCS_GUEST_BNDCFGS, bndcfgs);
     }
     load_l1_host_state(v, n, nmi);
     // A failure here would be a VMX abort, which shuts the processor down.
