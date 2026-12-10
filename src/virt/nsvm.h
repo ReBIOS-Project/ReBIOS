@@ -67,6 +67,8 @@ struct cpuid_regs nsvm_cpuid(void);
 
 // Whether the vCPU runs the guest's own guest, VMCB02 being its current VMCB.
 bool nsvm_in_l2(struct vcpu *v);
+// The guest's own VMCB, the current one but while its guest runs.
+struct vmcb *nsvm_vmcb01(struct vcpu *v);
 // Whether any vCPU has SVM enabled, the guest's guests then reaching the local
 // APICs' pages through the hypervisor's nested page tables without AVIC.
 bool nsvm_any_svm(void);

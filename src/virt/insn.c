@@ -23,6 +23,7 @@
 #include <sys/x86.h>
 #include <virt/guest_mem.h>
 #include <virt/insn_mem_table.h>
+#include <virt/msr.h>
 #include <virt/vcpu.h>
 
 static bool is_legacy_prefix(uint8_t b) {
@@ -616,8 +617,17 @@ static uint64_t address_mask(size_t size) {
     return size == 8 ? UINT64_MAX : ((uint64_t)1 << (size * 8)) - 1;
 }
 
-// Outside 64-bit mode the linear address space wraps at 4 GiB, and in it only
-// FS and GS have bases.
+// A linear address outside 64-bit mode, which wraps at 4 GiB but in legacy
+// mode where AMD's HWCR[Wrap32Dis] is set (PPR 56713 rev. 3.05, MSRC001_0015).
+static uint64_t wrap32(struct vcpu *v, uint64_t la) {
+    if ((vcpu_efer(v) & EFER_LMA) == 0 && msr_wrap32_disabled(v)) {
+        return la;
+    }
+    return la & 0xffffffff;
+}
+
+// Outside 64-bit mode the linear address space wraps at 4 GiB (wrap32()), and
+// in it only FS and GS have bases.
 static uintptr_t segment_linear(struct vcpu *v, bool long_mode, int reg, uintptr_t ea) {
     if (long_mode) {
         if (reg != VCPU_SEG_FS && reg != VCPU_SEG_GS) {
@@ -625,7 +635,7 @@ static uintptr_t segment_linear(struct vcpu *v, bool long_mode, int reg, uintptr
         }
         return vcpu_untagged(v, (size_t)reg, vcpu_seg_base(v, (size_t)reg) + ea);
     }
-    return (vcpu_seg_base(v, (size_t)reg) + ea) & 0xffffffff;
+    return wrap32(v, vcpu_seg_base(v, (size_t)reg) + ea);
 }
 
 // The memory operand's effective address, and the segment it is in.
@@ -1031,7 +1041,7 @@ static bool linear_allowed(
             allowed &= ea > limit;
             limit = (attrib & VCPU_SEG_DB) != 0 ? 0xffffffff : 0xffff;
         }
-        uint64_t la = (vcpu_seg_base(v, (size_t)reg) + ea) & 0xffffffff;
+        uint64_t la = wrap32(v, vcpu_seg_base(v, (size_t)reg) + ea);
         if (allowed && ea <= limit && (limit == 0xffffffff || size <= limit + 1 - ea)
          && !lass_violation(v, long_mode, la)) {
             *linear = la;

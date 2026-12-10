@@ -327,8 +327,18 @@ static void port_reached(struct vcpu *v, uint16_t port) {
     v->exit_port = port;
 }
 
+// AMD's HWCR[IoCfgGpFault]: a single access reaching ports CF8h-CFFh raises
+// #GP(0), string ones not (PPR 56713 rev. 3.05, MSRC001_0015).
+#define CONFIG_PORTS_FIRST 0xcf8
+#define CONFIG_PORTS_LAST 0xcff
+
 void exit_io(struct vcpu *v, uint16_t port, size_t size, bool in, uint32_t *value) {
     port_reached(v, port);
+    if (port + size - 1 >= CONFIG_PORTS_FIRST && port <= CONFIG_PORTS_LAST
+     && msr_config_io_faults(v)) {
+        vcpu_inject_exception(v, 13, true, 0);
+        return;
+    }
     if (port == HYPERCALL_PORT && size == 1 && !in) {
         vcpu_io_access(v, port, size);
         if (!hypercall(v)) {

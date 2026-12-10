@@ -49,6 +49,15 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault);
 // changes.
 void msr_amd_counters_mode(struct vcpu *v);
 
+// The bits of the guest's AMD HWCR that what ReBIOS carries out follows:
+// MONITOR and MWAIT disabled, #GP on single I/O accesses to ports CF8h-CFFh,
+// FERR# on x87 errors with CR0.NE set, and no 32-bit address wrap. False on
+// Intel's processors.
+bool msr_monitor_disabled(struct vcpu *v);
+bool msr_config_io_faults(struct vcpu *v);
+bool msr_ferr_on_ne(struct vcpu *v);
+bool msr_wrap32_disabled(struct vcpu *v);
+
 // Whether the guest's accesses to an MSR no module handles reach the
 // processor: for MSRs the hypervisor knows, of the processor's model, as safe
 // to give the guest; the others raise #GP as on a processor without them. The

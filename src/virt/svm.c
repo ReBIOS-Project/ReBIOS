@@ -38,6 +38,7 @@
 #include <virt/gpt.h>
 #include <virt/insn.h>
 #include <virt/mmio.h>
+#include <virt/msr.h>
 #include <virt/mwait.h>
 #include <virt/nsvm.h>
 #include <virt/profile.h>
@@ -553,22 +554,35 @@ uint64_t svm_guest_cr0(struct vcpu *v) {
     return (v->vmcb->save.cr0 & ~(uint64_t)CR0_NE) | (v->cr0_shadow & CR0_NE);
 }
 
-// While the guest's NE is clear, its reads of CR0 exit, which show it so, its
-// writes, any of which may set it without changing the processor's CR0, and
-// its #MF, which ferr.c reports as FERR# (APM 24593 rev. 3.46, Table 15-7).
+// The guest's #MF exits where ferr.c reports it as FERR#: while its NE is
+// clear, and with it set where its HWCR's AllowFerrOnNe is.
+static void mf_intercept(struct vcpu *v, struct vmcb *vmcb) {
+    uint32_t mf = (uint32_t)1 << VECTOR_MF;
+    if ((v->cr0_shadow & CR0_NE) == 0 || msr_ferr_on_ne(v)) {
+        vmcb->control.intercept_exceptions |= mf;
+    } else {
+        vmcb->control.intercept_exceptions &= ~mf;
+    }
+}
+
+// While the guest's NE is clear, its reads of CR0 exit, which show it so, and
+// its writes, any of which may set it without changing the processor's CR0
+// (APM 24593 rev. 3.46, Table 15-7).
 void svm_set_cr0(struct vcpu *v, uint64_t value) {
     struct vmcb_control *c = &v->vmcb->control;
     uint32_t cr0 = SVM_INTERCEPT_CR0_READ | SVM_INTERCEPT_CR0_WRITE;
-    uint32_t mf = (uint32_t)1 << VECTOR_MF;
     v->cr0_shadow = value;
     v->vmcb->save.cr0 = value | CR0_NE;
     if ((value & CR0_NE) == 0) {
         c->intercept_cr |= cr0;
-        c->intercept_exceptions |= mf;
     } else {
         c->intercept_cr &= ~cr0;
-        c->intercept_exceptions &= ~mf;
     }
+    mf_intercept(v, v->vmcb);
+}
+
+void svm_ferr_changed(struct vcpu *v) {
+    mf_intercept(v, nsvm_vmcb01(v));
 }
 
 void svm_set_io_bitmaps(struct vcpu *v, bool lent) {

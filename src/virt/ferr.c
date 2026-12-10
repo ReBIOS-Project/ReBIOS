@@ -26,6 +26,7 @@
 #include <virt/event.h>
 #include <virt/io.h>
 #include <virt/irq.h>
+#include <virt/msr.h>
 #include <virt/vcpu.h>
 
 // SDM 325462-093 Vol. 1, 8.1.3 and 8.1.5: the x87 status word's exception
@@ -99,18 +100,26 @@ void ferr_init(void) {
 }
 
 bool ferr_catches(struct vcpu *v) {
-    return (vcpu_cr0(v) & CR0_NE) == 0;
+    return (vcpu_cr0(v) & CR0_NE) == 0 || msr_ferr_on_ne(v);
 }
 
+// With CR0.NE set, which AMD's HWCR[AllowFerrOnNe] lets FERR# report errors
+// under too, the error raises #MF as well, whatever IGNNE# holds (PPR 56713
+// rev. 3.05, MSRC001_0015).
 void ferr_fault(struct vcpu *v) {
+    bool ne = (vcpu_cr0(v) & CR0_NE) != 0;
     spinlock_acquire(&lock);
-    bool ignore = ignne;
+    bool ignore = !ne && ignne;
     if (!ignore && !v->ferr) {
         v->ferr = true;
         errors++;
         latch(true);
     }
     spinlock_release(&lock);
+    if (ne) {
+        vcpu_inject_exception(v, VECTOR_MF, false, 0);
+        return;
+    }
     if (ignore) {
         // The instruction runs with the flags put aside, which come back
         // beside those it sets.

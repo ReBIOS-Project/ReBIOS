@@ -147,20 +147,42 @@
 
 // AMD's hardware configuration (APM 24593 rev. 3.45, 3.2.10 and 15.32.1; PPR
 // 56713 rev. 3.05, MSRC001_0015): the processor's, with SMM locked, as the
-// guest has none, and SmmLock's writes ignored, as locked ones are. The guest
-// may change core performance boost, the instructions retired counter, and
-// machine check status writes, which Linux 7.3's machine check code turns on
-// (arch/x86/kernel/cpu/mce/amd.c), and IGNNE port emulation, which Hyper-V's
-// hypervisor turns on: that bit is the vCPU's own, at first as the firmware
-// left it on the vCPU's processor, since the hypervisor emulates port F0h's
-// IGNNE# whatever it holds (ferr.c).
+// guest has none, and the writes that SmmLock leaves no effect ignored, its
+// own and those of the special bus cycles' bits. The guest changes on the
+// processor what changes only how it runs the guest: the page walks' memory
+// type, MONITOR and MWAIT at CPL 3, the 32-bit address wrap, which the
+// emulator follows (insn.c), the effective frequency counters, core
+// performance boost, the instructions retired counter, and machine check
+// status writes, which Linux 7.3's machine check code turns on
+// (arch/x86/kernel/cpu/mce/amd.c). The bits that change what ReBIOS carries
+// out or needs are the vCPU's own, where the processor has them, at first as
+// the firmware left them: FERR# on x87 errors with CR0.NE set (ferr.c), IGNNE
+// port emulation, which Hyper-V's hypervisor turns on, as the hypervisor
+// emulates port F0h's IGNNE# whatever it holds, MONITOR and MWAIT disabled, as
+// the hypervisor waits with them itself (mwait.c), #GP on single I/O accesses
+// to ports CF8h-CFFh, which the hypervisor's own may not take (exit.c), and
+// the TSC locked to P0's frequency, which the processor keeps set
+// (msr_cpu_init()).
 #define MSR_AMD_HWCR 0xc0010015
 #define HWCR_SMM_LOCK ((uint32_t)1 << 0)
+#define HWCR_TLB_CACHE_DIS ((uint32_t)1 << 3)
+#define HWCR_ALLOW_FERR_ON_NE ((uint32_t)1 << 7)
 #define HWCR_IGNNE_EM ((uint32_t)1 << 8)
+#define HWCR_MON_MWAIT_DIS ((uint32_t)1 << 9)
+#define HWCR_MON_MWAIT_USER_EN ((uint32_t)1 << 10)
+#define HWCR_SMI_SP_CYC_DIS ((uint32_t)1 << 13)
+#define HWCR_RSM_SP_CYC_DIS ((uint32_t)1 << 14)
+#define HWCR_WRAP32_DIS ((uint32_t)1 << 17)
 #define HWCR_MC_STATUS_WR_EN ((uint32_t)1 << 18)
+#define HWCR_IO_CFG_GP_FAULT ((uint32_t)1 << 20)
 #define HWCR_CPB_DIS ((uint32_t)1 << 25)
+#define HWCR_EFF_FREQ_CNT_MWAIT ((uint32_t)1 << 26)
+#define HWCR_EFF_FREQ_READ_ONLY_LOCK ((uint32_t)1 << 27)
 #define HWCR_IR_PERF_EN ((uint32_t)1 << 30)
-#define HWCR_GUEST (HWCR_MC_STATUS_WR_EN | HWCR_CPB_DIS | HWCR_IR_PERF_EN)
+#define HWCR_GUEST \
+    (HWCR_TLB_CACHE_DIS | HWCR_MON_MWAIT_USER_EN | HWCR_WRAP32_DIS | HWCR_MC_STATUS_WR_EN \
+   | HWCR_CPB_DIS | HWCR_EFF_FREQ_CNT_MWAIT | HWCR_EFF_FREQ_READ_ONLY_LOCK | HWCR_IR_PERF_EN)
+#define HWCR_IGNORED (HWCR_SMM_LOCK | HWCR_SMI_SP_CYC_DIS | HWCR_RSM_SP_CYC_DIS)
 
 // AMD's TSC counts at P0's frequency (BKDG 42301 rev. 3.14, MSR0000_0010), so
 // the guest's writes to the P-state definitions would change the rate the
@@ -303,6 +325,10 @@ struct msr_caps {
     // Whether the processor has CPUID faulting, which the guest's CPUID exits
     // then carry out.
     bool cpuid_faulting;
+    // HWCR's bits that are the vCPU's own, and LockTscToCurrentP0 as the
+    // firmware left it.
+    uint32_t hwcr_own;
+    bool hwcr_lock_tsc;
     // The guest's TSC moves only by an offset of the vCPU's (vmx.c, svm.c), as
     // the processor's is the hypervisor's clock: whether the processor has
     // IA32_TSC_ADJUST and the TSC-deadline timer, which the virtual local APIC
@@ -521,6 +547,37 @@ void msr_init(void) {
 static bool allowed_by(const struct msr_caps *c, uint32_t msr);
 static void unallowed_intercepted(const struct msr_caps *c);
 
+// HWCR's bits that are the vCPU's own on this processor: those that it need
+// not have where a write of them takes, undone at once, with interrupts off.
+static void hwcr_probe(struct msr_caps *c, uint32_t family) {
+    static const uint32_t probed[] = {
+        HWCR_ALLOW_FERR_ON_NE, HWCR_MON_MWAIT_DIS, HWCR_IO_CFG_GP_FAULT
+    };
+    uint64_t hwcr;
+    if (!rdmsr_safe(MSR_AMD_HWCR, &hwcr)) {
+        return;
+    }
+    c->hwcr_own = HWCR_IGNNE_EM;
+    if (family == 0x17 || family == 0x19 || family == 0x1a) {
+        c->hwcr_own |= HWCR_LOCK_TSC_TO_CURRENT_P0;
+        c->hwcr_lock_tsc = (hwcr & HWCR_LOCK_TSC_TO_CURRENT_P0) != 0;
+    }
+    bool interrupts = (read_rflags() & RFLAGS_IF) != 0;
+    cli();
+    for (size_t i = 0; i < ARRAY_COUNT(probed); i++) {
+        uint32_t bit = probed[i];
+        uint64_t tried;
+        if (wrmsr_safe(MSR_AMD_HWCR, hwcr ^ bit) && rdmsr_safe(MSR_AMD_HWCR, &tried)
+         && ((tried ^ hwcr) & bit) != 0) {
+            c->hwcr_own |= bit;
+        }
+        wrmsr_safe(MSR_AMD_HWCR, hwcr);
+    }
+    if (interrupts) {
+        sti();
+    }
+}
+
 // What the processor has, with the intercepts its MSRs need on top of the
 // other processors'.
 static void caps_read(struct msr_caps *c, const struct cpu *cpu) {
@@ -574,6 +631,7 @@ static void caps_read(struct msr_caps *c, const struct cpu *cpu) {
             uint32_t eax = cpuid(0x80000021, 0).eax;
             c->cpuid_faulting = (eax & CPUID_80000021_EAX_CPUID_USER_DIS) != 0;
         }
+        hwcr_probe(c, s.family);
         for (size_t i = 0; i < msr_table_amd_family_count; i++) {
             if (msr_table_amd_families[i].family == s.family) {
                 c->family_msrs = &msr_table_amd_families[i];
@@ -593,6 +651,7 @@ void msr_cpu_init(void) {
     }
     uint32_t family = x86_cpu_signature().family;
     uint64_t hwcr;
+    // After hwcr_probe() has seen the firmware's setting.
     if (!virt_vmx && (family == 0x17 || family == 0x19 || family == 0x1a)
      && rdmsr_safe(MSR_AMD_HWCR, &hwcr) && (hwcr & HWCR_LOCK_TSC_TO_CURRENT_P0) == 0) {
         wrmsr_safe(MSR_AMD_HWCR, hwcr | HWCR_LOCK_TSC_TO_CURRENT_P0);
@@ -814,8 +873,13 @@ void msr_vcpu_init(struct vcpu *v) {
                 wrmsr_safe(msr, amd_perf_hardware(v, v->amd_perf_evt_sel[i]));
             }
         }
-        uint64_t hwcr;
-        v->hwcr_ignne_em = rdmsr_safe(MSR_AMD_HWCR, &hwcr) && (hwcr & HWCR_IGNNE_EM) != 0;
+        uint64_t hwcr = 0;
+        rdmsr_safe(MSR_AMD_HWCR, &hwcr);
+        v->hwcr_own = (uint32_t)hwcr & caps->hwcr_own & ~HWCR_LOCK_TSC_TO_CURRENT_P0;
+        if (caps->hwcr_lock_tsc) {
+            v->hwcr_own |= HWCR_LOCK_TSC_TO_CURRENT_P0;
+        }
+        v->hwcr_wrap32_dis = (hwcr & HWCR_WRAP32_DIS) != 0;
         // From the processor the vCPU is created on, which is its own.
         v->amd_cpuid_present = 0;
         for (size_t i = 0; i < 4; i++) {
@@ -1022,10 +1086,8 @@ bool msr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
                 return false;
             }
             *fault = !rdmsr_safe(msr, value);
-            *value = (*value & ~(HWCR_CPUID_USER_DIS | HWCR_IGNNE_EM))
-                   | HWCR_SMM_LOCK
-                   | (v->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0)
-                   | (v->hwcr_ignne_em ? HWCR_IGNNE_EM : 0);
+            *value = (*value & ~(HWCR_CPUID_USER_DIS | caps->hwcr_own)) | HWCR_SMM_LOCK
+                   | (v->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0) | v->hwcr_own;
             return true;
         }
         case MSR_IA32_PERF_GLOBAL_CTRL: {
@@ -1205,13 +1267,19 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
                 return false;
             }
             uint64_t hardware;
-            uint64_t fixed = ~(uint64_t)(HWCR_GUEST | HWCR_SMM_LOCK | HWCR_IGNNE_EM)
+            uint64_t fixed = ~(uint64_t)(HWCR_GUEST | HWCR_IGNORED | caps->hwcr_own)
                            & ~(caps->cpuid_faulting ? HWCR_CPUID_USER_DIS : 0);
             *fault = !rdmsr_safe(msr, &hardware) || ((value ^ hardware) & fixed) != 0
                   || !wrmsr_safe(msr, (hardware & ~(uint64_t)HWCR_GUEST) | (value & HWCR_GUEST));
             if (!*fault) {
+                uint32_t own = (uint32_t)value & caps->hwcr_own;
+                bool ferr = ((own ^ v->hwcr_own) & HWCR_ALLOW_FERR_ON_NE) != 0;
                 v->cpuid_faulting = (value & HWCR_CPUID_USER_DIS) != 0;
-                v->hwcr_ignne_em = (value & HWCR_IGNNE_EM) != 0;
+                v->hwcr_own = own;
+                v->hwcr_wrap32_dis = (value & HWCR_WRAP32_DIS) != 0;
+                if (ferr) {
+                    svm_ferr_changed(v);
+                }
             }
             return true;
         }
@@ -1291,4 +1359,20 @@ bool msr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
             return false;
         }
     }
+}
+
+bool msr_monitor_disabled(struct vcpu *v) {
+    return !virt_vmx && (v->hwcr_own & HWCR_MON_MWAIT_DIS) != 0;
+}
+
+bool msr_config_io_faults(struct vcpu *v) {
+    return !virt_vmx && (v->hwcr_own & HWCR_IO_CFG_GP_FAULT) != 0;
+}
+
+bool msr_ferr_on_ne(struct vcpu *v) {
+    return !virt_vmx && (v->hwcr_own & HWCR_ALLOW_FERR_ON_NE) != 0;
+}
+
+bool msr_wrap32_disabled(struct vcpu *v) {
+    return !virt_vmx && v->hwcr_wrap32_dis;
 }

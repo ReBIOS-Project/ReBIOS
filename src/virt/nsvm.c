@@ -613,6 +613,10 @@ bool nsvm_in_l2(struct vcpu *v) {
     return v->nsvm != NULL && v->nsvm->in_l2;
 }
 
+struct vmcb *nsvm_vmcb01(struct vcpu *v) {
+    return nsvm_in_l2(v) ? v->nsvm->vmcb01 : v->vmcb;
+}
+
 // The processor's revision, its ASIDs but the guest's own, and the features of
 // its SVM that the guest's has. VMCB12 is read whole at every VMRUN, as clean
 // bits allow (APM 24593 rev. 3.46, 15.15.1). The guest VMCB address check

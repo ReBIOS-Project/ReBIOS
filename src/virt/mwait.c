@@ -28,6 +28,7 @@
 #include <virt/event.h>
 #include <virt/guest_mem.h>
 #include <virt/insn.h>
+#include <virt/msr.h>
 #include <virt/vcpu.h>
 #include <virt/virt.h>
 
@@ -107,6 +108,12 @@ void mwait_monitor(struct vcpu *v) {
     }
     bool x = insn.has_modrm && insn.modrm == MODRM_MONITORX;
     if (x ? !caps->offers_monitorx : !caps->offers_monitor) {
+        vcpu_inject_exception(v, VECTOR_UD, false, 0);
+        return;
+    }
+    // AMD's HWCR[MonMwaitDis] makes MONITOR, MWAIT, MONITORX, and MWAITX
+    // invalid (PPR 56713 rev. 3.05, MSRC001_0015).
+    if (msr_monitor_disabled(v)) {
         vcpu_inject_exception(v, VECTOR_UD, false, 0);
         return;
     }
@@ -239,6 +246,10 @@ void mwait_wait(struct vcpu *v) {
     bool x = insn.has_modrm && insn.modrm == MODRM_MWAITX;
     uint32_t extensions = (uint32_t)v->gprs.rcx;
     uint32_t allowed;
+    if (msr_monitor_disabled(v)) {
+        vcpu_inject_exception(v, VECTOR_UD, false, 0);
+        return;
+    }
     if (x) {
         if (!caps->offers_monitorx) {
             vcpu_inject_exception(v, VECTOR_UD, false, 0);

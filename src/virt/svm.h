@@ -605,6 +605,8 @@ void svm_vcpu_power_on(struct vcpu *v);
 // own being in cr0_shadow; and the loading of CR0 so.
 uint64_t svm_guest_cr0(struct vcpu *v);
 void svm_set_cr0(struct vcpu *v, uint64_t value);
+// The guest's HWCR changed AllowFerrOnNe, which its #MF exits follow.
+void svm_ferr_changed(struct vcpu *v);
 // The vCPU's I/O permissions map: the one every vCPU shares, or the one that
 // lends a port (virt_io_lend()).
 void svm_set_io_bitmaps(struct vcpu *v, bool lent);

@@ -381,6 +381,11 @@ static const struct last_subleaf amd_last_subleaves[] = {
 #define CPUID_PERFMON_EXT_PEBS ((uint32_t)3 << 4)
 #define CPUID_80000001_ECX_TCE ((uint32_t)1 << 17)
 #define CPUID_80000001_ECX_SVM ((uint32_t)1 << 2)
+// MONITORX and MWAITX, and leaf 1's MONITOR and MWAIT, which AMD's
+// HWCR[MonMwaitDis] hides as it disables them (PPR 56713 rev. 3.05,
+// MSRC001_0015).
+#define CPUID_80000001_ECX_MONITORX ((uint32_t)1 << 29)
+#define CPUID_1_ECX_MONITOR ((uint32_t)1 << 3)
 #define CPUID_80000001_EDX_APIC ((uint32_t)1 << 9)
 #define CPUID_80000001_EDX_SYSCALL ((uint32_t)1 << 11)
 #define CPUID_80000001_EDX_FFXSR ((uint32_t)1 << 25)
@@ -860,6 +865,13 @@ struct cpuid_regs cpuid_guest(struct vcpu *v, uint32_t leaf, uint32_t subleaf) {
     }
     if (!virt_vmx) {
         amd_overrides(v, leaf, subleaf, &r);
+    }
+    if (msr_monitor_disabled(v)) {
+        if (leaf == 1) {
+            r.ecx &= ~CPUID_1_ECX_MONITOR;
+        } else if (leaf == 0x80000001) {
+            r.ecx &= ~CPUID_80000001_ECX_MONITORX;
+        }
     }
     return r;
 }

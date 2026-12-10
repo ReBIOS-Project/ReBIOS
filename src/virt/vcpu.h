@@ -189,10 +189,11 @@ struct vcpu {
     uint64_t misc_enable;
     // The guest's IA32_MCG_CTL where the processor gets another (msr.c).
     uint64_t mcg_ctl;
-    // Whether the guest turned CPUID faulting on, and its HWCR's IGNNE port
-    // emulation (msr.c).
+    // Whether the guest turned CPUID faulting on, its HWCR's bits that are the
+    // vCPU's own, and its Wrap32Dis (msr.c).
     bool cpuid_faulting;
-    bool hwcr_ignne_em;
+    uint32_t hwcr_own;
+    bool hwcr_wrap32_dis;
     // The guest's own AMD memory routing (msr.c): SYSCFG, the IORRs, the tops
     // of memory, and the configuration space window.
     uint64_t amd_syscfg;
