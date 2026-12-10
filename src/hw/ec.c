@@ -36,6 +36,8 @@
 #include <uacpi/utilities.h>
 #include <hw/ec.h>
 #include <hw/acpi.h>
+#include <hw/pci_cfg.h>
+#include <hw/pci_regs.h>
 #include <lib/log.h>
 #include <lib/time.h>
 #include <lib/util.h>
@@ -60,6 +62,21 @@
 #define EC_LOCK_FOREVER 0xffff
 
 #define EC_HID "PNP0C09"
+
+// The Device/Port Types of the PCI Express Capabilities register, as Linux
+// 7.3.8 names them (include/uapi/linux/pci_regs.h).
+#define PCI_EXP_TYPE_ROOT_PORT 0x4
+#define PCI_EXP_TYPE_UPSTREAM 0x5
+#define PCI_EXP_TYPE_DOWNSTREAM 0x6
+#define PCI_EXP_TYPE_PCIE_BRIDGE 0x8
+#define PCI_EXP_TYPE_NONE (-1)
+
+// How Linux 7.3.8 ranks device objects of the same _ADR, -1 for one it passes
+// over (drivers/acpi/glue.c, find_child_checks()).
+#define CHILD_PASSED (-1)
+#define CHILD_MIN 1
+#define CHILD_MID 2
+#define CHILD_MAX 3
 
 static struct {
     uacpi_namespace_node *node;
@@ -341,15 +358,203 @@ static bool gpe_find(uacpi_namespace_node **device, uacpi_u16 *idx) {
     return found;
 }
 
-// Linux 7.3's EC driver runs the _REG methods of the regions that its handler
-// at the namespace's root covers in two steps: those in the EC's own scope, at
-// any depth, with its orphan _REG, then, for each device that its _STA says
-// present or functional, those directly in its scope, with its orphan _REG, an
-// absent device's whole scope left alone (drivers/acpi/ec.c,
-// ec_install_handlers() and acpi_ec_register_opregions(); drivers/acpi/scan.c,
-// acpi_bus_attach()). uACPI runs all of them at once, and has no public call
-// for one scope to a depth, so this reads its internal region state, as its
-// do_run_reg() does.
+// A PCI function that a device object is the companion of, and its PCI Express
+// Device/Port Type, PCI_EXP_TYPE_NONE where it has none.
+struct pci_node {
+    struct pci_cfg_addr addr;
+    int type;
+};
+
+static bool has_object(uacpi_namespace_node *scope, const char *name) {
+    uacpi_namespace_node *node;
+    return uacpi_namespace_node_find(scope, name, &node) == UACPI_STATUS_OK;
+}
+
+static bool has_hid(uacpi_namespace_node *node) {
+    uacpi_id_string *hid;
+    if (uacpi_eval_hid(node, &hid) != UACPI_STATUS_OK) {
+        return false;
+    }
+    uacpi_free_id_string(hid);
+    return true;
+}
+
+// The children that Linux 7.3.8 makes devices of (drivers/acpi/scan.c,
+// acpi_bus_check_add()).
+static bool has_children(uacpi_namespace_node *node) {
+    uacpi_namespace_node *child = NULL;
+    uacpi_object_type_bits types = UACPI_OBJECT_DEVICE_BIT | UACPI_OBJECT_PROCESSOR_BIT
+                                 | UACPI_OBJECT_THERMAL_ZONE_BIT | UACPI_OBJECT_POWER_RESOURCE_BIT;
+    return uacpi_namespace_node_next_typed(node, &child, types) == UACPI_STATUS_OK;
+}
+
+// A display adapter's object, which Linux 7.3.8 prefers among those without
+// _STA (drivers/acpi/scan.c, acpi_is_video_device()).
+static bool video_device(uacpi_namespace_node *node) {
+    return has_object(node, "_DOD") || has_object(node, "_DOS") || has_object(node, "_ROM")
+        || (has_object(node, "_VPO") && has_object(node, "_GPD") && has_object(node, "_SPD"));
+}
+
+static int child_score(uacpi_namespace_node *node, bool bridge) {
+    if (bridge && !has_children(node)) {
+        return CHILD_PASSED;
+    }
+    if (!has_object(node, "_STA")) {
+        return video_device(node) ? CHILD_MID : CHILD_MIN;
+    }
+    uacpi_u32 sta;
+    uacpi_u32 there = ACPI_STA_RESULT_DEVICE_PRESENT | ACPI_STA_RESULT_DEVICE_FUNCTIONING;
+    if (uacpi_eval_sta(node, &sta) != UACPI_STATUS_OK || (sta & there) == 0) {
+        return CHILD_PASSED;
+    }
+    return has_hid(node) ? CHILD_MIN : CHILD_MAX;
+}
+
+// The child of the scope with the address that Linux 7.3.8 binds to a PCI
+// function: the first, or where several have it, the first of the best rank
+// (drivers/acpi/glue.c, acpi_find_child_device()).
+static uacpi_namespace_node *child_at(uacpi_namespace_node *scope, uint64_t adr, bool bridge) {
+    uacpi_namespace_node *best = NULL;
+    int best_score = 0;
+    uacpi_namespace_node *child = NULL;
+    while (uacpi_namespace_node_next_typed(scope, &child, UACPI_OBJECT_DEVICE_BIT)
+        == UACPI_STATUS_OK) {
+        uint64_t value;
+        if (uacpi_eval_simple_integer(child, "_ADR", &value) != UACPI_STATUS_OK || value != adr) {
+            continue;
+        }
+        if (best == NULL) {
+            best = child;
+            continue;
+        }
+        if (best_score == 0) {
+            best_score = child_score(best, bridge);
+            if (best_score == CHILD_MAX) {
+                break;
+            }
+        }
+        int score = child_score(child, bridge);
+        if (score > best_score) {
+            best = child;
+            best_score = score;
+            if (score == CHILD_MAX) {
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+// The function's PCI Express Device/Port Type, which Linux 7.3.8 corrects
+// where a port says it is of the kind of the port above it, whose type that is
+// (drivers/pci/probe.c, set_pcie_port_type()).
+static int pcie_type(struct pci_cfg_addr addr, int above) {
+    if ((pci_cfg_read(addr, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) == 0) {
+        return PCI_EXP_TYPE_NONE;
+    }
+    uint32_t offset = pci_cfg_read(addr, PCI_CAPABILITY_LIST, 1) & 0xfc;
+    for (size_t i = 0; i < PCI_FIND_CAP_TTL && offset >= PCI_STD_HEADER_SIZEOF; i++) {
+        uint32_t entry = pci_cfg_read(addr, offset, 2);
+        if ((entry & 0xff) == PCI_CAP_ID_EXP) {
+            int type = (int)((pci_cfg_read(addr, offset + PCI_EXP_FLAGS, 2) >> 4) & 0xf);
+            bool above_downstream = above == PCI_EXP_TYPE_ROOT_PORT
+                                 || above == PCI_EXP_TYPE_DOWNSTREAM
+                                 || above == PCI_EXP_TYPE_PCIE_BRIDGE;
+            if (type == PCI_EXP_TYPE_DOWNSTREAM && above_downstream) {
+                return PCI_EXP_TYPE_UPSTREAM;
+            }
+            if (type == PCI_EXP_TYPE_UPSTREAM && above == PCI_EXP_TYPE_UPSTREAM) {
+                return PCI_EXP_TYPE_DOWNSTREAM;
+            }
+            return type;
+        }
+        offset = (entry >> 8) & 0xfc;
+    }
+    return PCI_EXP_TYPE_NONE;
+}
+
+// Whether Linux 7.3.8's scan finds the function: one there, but for the first
+// only where the first says it has more, ARI's functions left out
+// (drivers/pci/probe.c, pci_scan_slot()).
+static bool function_scanned(struct pci_cfg_addr addr) {
+    if ((pci_cfg_read(addr, PCI_VENDOR_ID, 2) & 0xffff) == 0xffff) {
+        return false;
+    }
+    if (addr.function == 0) {
+        return true;
+    }
+    struct pci_cfg_addr first = addr;
+    first.function = 0;
+    return (pci_cfg_read(first, PCI_VENDOR_ID, 2) & 0xffff) != 0xffff
+        && (pci_cfg_read(first, PCI_HEADER_TYPE, 1) & PCI_HEADER_TYPE_MFD) != 0;
+}
+
+// Whether the device object is the companion of a PCI function, as Linux 7.3.8
+// binds them as it scans: a function that function_scanned() finds, below a
+// PCI Express downstream port only device 0's (drivers/pci/probe.c,
+// only_one_child()), and the object the child of its bus's object that
+// child_at() gives, but a host bridge's child with a _HID at address 0
+// (drivers/pci/pci-acpi.c, acpi_pci_find_companion()).
+static bool pci_companion(uacpi_namespace_node *node, struct pci_node *found) {
+    uacpi_namespace_node *parent = uacpi_namespace_node_parent(node);
+    uint64_t adr;
+    if (parent == NULL || uacpi_eval_simple_integer(node, "_ADR", &adr) != UACPI_STATUS_OK
+     || (adr >> 16) > 31 || (adr & 0xffff) > 7) {
+        return false;
+    }
+    struct pci_node above = { .type = PCI_EXP_TYPE_NONE };
+    uint64_t segment;
+    uint64_t bus;
+    bool root = uacpi_device_matches_pnp_id(parent, acpi_host_bridge_ids);
+    if (root) {
+        uacpi_u32 sta;
+        uacpi_u32 there = ACPI_STA_RESULT_DEVICE_PRESENT | ACPI_STA_RESULT_DEVICE_FUNCTIONING;
+        if ((uacpi_eval_sta(parent, &sta) == UACPI_STATUS_OK && (sta & there) == 0)
+         || !acpi_eval_optional(parent, "_SEG", &segment, NULL)
+         || !acpi_host_bridge_bus(parent, &bus, NULL)) {
+            return false;
+        }
+    } else {
+        if (!pci_companion(parent, &above)) {
+            return false;
+        }
+        uint32_t header = pci_cfg_read(above.addr, PCI_HEADER_TYPE, 1) & PCI_HEADER_TYPE_MASK;
+        if (header != PCI_HEADER_TYPE_BRIDGE && header != PCI_HEADER_TYPE_CARDBUS) {
+            return false;
+        }
+        segment = above.addr.segment;
+        bus = pci_cfg_read(above.addr, PCI_SECONDARY_BUS, 1);
+        bool downstream = above.type == PCI_EXP_TYPE_ROOT_PORT
+                       || above.type == PCI_EXP_TYPE_DOWNSTREAM
+                       || above.type == PCI_EXP_TYPE_PCIE_BRIDGE;
+        if (downstream && (adr >> 16) != 0) {
+            return false;
+        }
+    }
+    struct pci_cfg_addr addr = {
+        (uint16_t)segment, (uint8_t)bus, (uint8_t)(adr >> 16), (uint8_t)adr
+    };
+    if (!function_scanned(addr)) {
+        return false;
+    }
+    uint32_t header = pci_cfg_read(addr, PCI_HEADER_TYPE, 1) & PCI_HEADER_TYPE_MASK;
+    bool bridge = header == PCI_HEADER_TYPE_BRIDGE || header == PCI_HEADER_TYPE_CARDBUS;
+    if (child_at(parent, adr, bridge) != node || (root && adr == 0 && has_hid(node))) {
+        return false;
+    }
+    *found = (struct pci_node){ addr, pcie_type(addr, root ? PCI_EXP_TYPE_NONE : above.type) };
+    return true;
+}
+
+// Linux 7.3.8's EC driver runs the _REG methods of the regions that its
+// handler at the namespace's root covers in two steps: those in the EC's own
+// scope, at any depth, with its orphan _REG, then, for each device that its
+// _STA says present or functional, or that is a PCI function's companion,
+// those directly in its scope, with its orphan _REG, an absent device's whole
+// scope left alone (drivers/acpi/ec.c, ec_install_handlers() and
+// acpi_ec_register_opregions(); drivers/acpi/scan.c, acpi_bus_attach()). uACPI
+// runs all of them at once, and has no public call for one scope to a depth,
+// so this reads its internal region state, as its do_run_reg() does.
 struct reg_walk {
     size_t ran;
     size_t absent;
@@ -435,7 +640,9 @@ static uacpi_iteration_decision device_reg(
     struct reg_walk *walk = user;
     uacpi_u32 status;
     uacpi_u32 there = ACPI_STA_RESULT_DEVICE_PRESENT | ACPI_STA_RESULT_DEVICE_FUNCTIONING;
-    if (uacpi_eval_sta(node, &status) == UACPI_STATUS_OK && (status & there) == 0) {
+    struct pci_node function;
+    if (uacpi_eval_sta(node, &status) == UACPI_STATUS_OK && (status & there) == 0
+     && !pci_companion(node, &function)) {
         walk->absent++;
         return UACPI_ITERATION_DECISION_NEXT_PEER;
     }
