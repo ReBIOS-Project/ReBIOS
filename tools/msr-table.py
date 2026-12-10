@@ -181,6 +181,16 @@ MODELS = [
     (['06_B6', '06_BE'], ['2-6']),
 ]
 
+# Processors that SDM 325462-093 Vol. 4, Table 2-1 names without tables of
+# their own take those of the processor Linux 7.3.8 drives them as: Panther
+# Lake and Wildcat Lake as Lunar Lake, Clearwater Forest as Sierra Forest
+# (arch/x86/events/intel/cstate.c, intel_cstates_match[];
+# tools/power/x86/turbostat/turbostat.c, turbostat_pdata[]).
+MODELS_AS = [
+    (['06_CC', '06_D5'], '06_BD'),
+    (['06_DD'], '06_AF'),
+]
+
 # The kinds of model-specific MSR the guest gets: power and RAPL, turbo,
 # thermal, C-states, performance monitoring with the legacy LBRs, split-lock
 # and UC-lock disable, and CPUID faulting, whose #GP comes before the VM exit
@@ -480,6 +490,15 @@ def intel(specs):
         for sig in signatures:
             family, model = (int(x, 16) for x in sig.split('_'))
             out.append(f'    {{ {family:#x}, {model:#x}, model_tables_{i}, {len(ts)} }},')
+    for signatures, like in MODELS_AS:
+        i = next(i for i, (sigs, _) in enumerate(models) if like in sigs)
+        heading = (', '.join(sig + 'H' for sig in signatures)
+                   + ', which SDM 325462-093 Vol. 4 has no tables for: those of ' + like + 'H.')
+        out += textwrap.wrap(heading, 75, initial_indent='    // ', subsequent_indent='    // ',
+                             break_long_words=False, break_on_hyphens=False)
+        for sig in signatures:
+            family, model = (int(x, 16) for x in sig.split('_'))
+            out.append(f'    {{ {family:#x}, {model:#x}, model_tables_{i}, {len(models[i][1])} }},')
     out += ['};'] + count_decl('msr_table_intel_model_count', 'msr_table_intel_models')
     order = sorted(left_out.items(), key=lambda x: (int(x[0][0].split('-')[1]), min(x[1])))
     left = [f'left out: Table {t} {min(addrs):#x} {name}' for (t, name), addrs in order]

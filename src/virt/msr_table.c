@@ -1088,7 +1088,13 @@ const struct msr_table_model msr_table_intel_models[] = {
     { 0x6, 0x96, model_tables_28, 4 },
     { 0x6, 0x9c, model_tables_28, 4 },
     { 0x6, 0xb6, model_tables_29, 1 },
-    { 0x6, 0xbe, model_tables_29, 1 }
+    { 0x6, 0xbe, model_tables_29, 1 },
+    // 06_CCH, 06_D5H, which SDM 325462-093 Vol. 4 has no tables for: those of
+    // 06_BDH.
+    { 0x6, 0xcc, model_tables_25, 8 },
+    { 0x6, 0xd5, model_tables_25, 8 },
+    // 06_DDH, which SDM 325462-093 Vol. 4 has no tables for: those of 06_AFH.
+    { 0x6, 0xdd, model_tables_24, 7 }
 };
 const size_t msr_table_intel_model_count = ARRAY_COUNT(msr_table_intel_models);
 
