@@ -193,8 +193,9 @@ MODELS_AS = [
 
 # The kinds of model-specific MSR the guest gets: power and RAPL, turbo,
 # thermal, C-states, performance monitoring with the legacy LBRs, split-lock
-# and UC-lock disable, and CPUID faulting, whose #GP comes before the VM exit
-# (SDM 325462-093 Vol. 3C, 28.1.1). Names are matched with digits folded to n.
+# and UC-lock disable, the hardware prefetchers' controls, which Linux 7.3.8's
+# resctrl writes, and CPUID faulting, whose #GP comes before the VM exit (SDM
+# 325462-093 Vol. 3C, 28.1.1). Names are matched with digits folded to n.
 KINDS = [
     ('power', r'MSR_(RAPL_POWER_UNIT|PKG_(POWER_LIMIT(_n)?|ENERGY_STATUS|PERF_STATUS|POWER_INFO)'
               r'|DRAM_(POWER_LIMIT|ENERGY_STATUS|PERF_STATUS|POWER_INFO)'
@@ -218,6 +219,7 @@ KINDS = [
                 r'|LBR_SELECT|LASTBRANCH_TOS|LASTBRANCH_n_(FROM|TO)_IP|LASTBRANCH_INFO_n'
                 r'|LBR_INFO_n|LER_(FROM|TO)_LIP)'),
     ('bus locks', r'MSR_MEMORY_(CTRL|CONTROL)'),
+    ('prefetchers', r'MSR_(MISC_FEATURE_CONTROL|PREFETCH_CONTROL)'),
     ('CPUID faulting', r'MSR_FEATURE_ENABLES'),
     ('architectural', r'MSR_PLATFORM_ID'),
 ]

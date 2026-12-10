@@ -132,11 +132,12 @@ static const struct msr_table_ranges table_2_6 = {
 };
 
 // SDM 325462-093 Vol. 4, Table 2-12: C-states, architectural, perfmon, power,
-// turbo.
+// prefetchers, turbo.
 static const struct msr_table_range ranges_2_12[] = {
     { 0x17, 0x17 }, // MSR_PLATFORM_ID.
     { 0xce, 0xce }, // MSR_PLATFORM_INFO.
     { 0xe2, 0xe2 }, // MSR_PKG_CST_CONFIG_CONTROL.
+    { 0x1a4, 0x1a4 }, // MSR_MISC_FEATURE_CONTROL.
     { 0x1aa, 0x1aa }, // MSR_MISC_PWR_MGMT.
     { 0x1ad, 0x1ae }, // MSR_TURBO_RATIO_LIMIT to MSR_TURBO_GROUP_CORECNT.
     { 0x1c8, 0x1c9 }, // MSR_LBR_SELECT to MSR_LASTBRANCH_TOS.
@@ -180,7 +181,7 @@ static const struct msr_table_ranges table_2_14 = {
 };
 
 // SDM 325462-093 Vol. 4, Table 2-15: C-states, architectural, perfmon, power,
-// thermal, turbo.
+// prefetchers, thermal, turbo.
 static const struct msr_table_range ranges_2_15[] = {
     { 0x17, 0x17 }, // IA32_PLATFORM_ID.
     { 0x34, 0x34 }, // MSR_SMI_COUNT.
@@ -188,6 +189,7 @@ static const struct msr_table_range ranges_2_15[] = {
     { 0xe2, 0xe2 }, // MSR_PKG_CST_CONFIG_CONTROL.
     { 0xe4, 0xe4 }, // MSR_PMG_IO_CAPTURE_BASE.
     { 0x1a2, 0x1a2 }, // MSR_TEMPERATURE_TARGET.
+    { 0x1a4, 0x1a4 }, // MSR_MISC_FEATURE_CONTROL.
     { 0x1a6, 0x1a6 }, // MSR_OFFCORE_RSP_0.
     { 0x1aa, 0x1aa }, // MSR_MISC_PWR_MGMT.
     // MSR_TURBO_POWER_CURRENT_LIMIT to MSR_TURBO_RATIO_LIMIT.
@@ -241,7 +243,8 @@ static const struct msr_table_ranges table_2_19 = {
     ranges_2_19, ARRAY_COUNT(ranges_2_19)
 };
 
-// SDM 325462-093 Vol. 4, Table 2-20: C-states, perfmon, power, thermal, turbo.
+// SDM 325462-093 Vol. 4, Table 2-20: C-states, perfmon, power, prefetchers,
+// thermal, turbo.
 static const struct msr_table_range ranges_2_20[] = {
     { 0x34, 0x34 }, // MSR_SMI_COUNT.
     { 0xce, 0xce }, // MSR_PLATFORM_INFO.
@@ -249,6 +252,7 @@ static const struct msr_table_range ranges_2_20[] = {
     { 0xe4, 0xe4 }, // MSR_PMG_IO_CAPTURE_BASE.
     { 0x198, 0x198 }, // IA32_PERF_STATUS.
     { 0x1a2, 0x1a2 }, // MSR_TEMPERATURE_TARGET.
+    { 0x1a4, 0x1a4 }, // MSR_MISC_FEATURE_CONTROL.
     { 0x1a6, 0x1a7 }, // MSR_OFFCORE_RSP_0 to MSR_OFFCORE_RSP_1.
     { 0x1aa, 0x1aa }, // MSR_MISC_PWR_MGMT.
     { 0x1c8, 0x1c9 }, // MSR_LBR_SELECT to MSR_LASTBRANCH_TOS.
@@ -695,8 +699,9 @@ static const struct msr_table_ranges table_2_46 = {
     ranges_2_46, ARRAY_COUNT(ranges_2_46)
 };
 
-// SDM 325462-093 Vol. 4, Table 2-47: perfmon.
+// SDM 325462-093 Vol. 4, Table 2-47: perfmon, prefetchers.
 static const struct msr_table_range ranges_2_47[] = {
+    { 0x1a4, 0x1a4 }, // MSR_PREFETCH_CONTROL.
     { 0x3f7, 0x3f7 } // MSR_PEBS_FRONTEND.
 };
 static const struct msr_table_ranges table_2_47 = {
@@ -761,9 +766,11 @@ static const struct msr_table_ranges table_2_51 = {
     ranges_2_51, ARRAY_COUNT(ranges_2_51)
 };
 
-// SDM 325462-093 Vol. 4, Table 2-52: bus locks, perfmon, power, turbo.
+// SDM 325462-093 Vol. 4, Table 2-52: bus locks, perfmon, power, prefetchers,
+// turbo.
 static const struct msr_table_range ranges_2_52[] = {
     { 0x33, 0x33 }, // MSR_MEMORY_CTRL.
+    { 0x1a4, 0x1a4 }, // MSR_PREFETCH_CONTROL.
     // MSR_PRIMARY_TURBO_RATIO_LIMIT to MSR_TURBO_RATIO_LIMIT_CORES.
     { 0x1ad, 0x1ae },
     { 0x619, 0x619 }, // MSR_DRAM_ENERGY_STATUS.
@@ -779,13 +786,14 @@ static const struct msr_table_ranges table_2_52 = {
 };
 
 // SDM 325462-093 Vol. 4, Table 2-53: C-states, CPUID faulting, bus locks,
-// perfmon, power, thermal, turbo.
+// perfmon, power, prefetchers, thermal, turbo.
 static const struct msr_table_range ranges_2_53[] = {
     { 0x33, 0x33 }, // MSR_MEMORY_CTRL.
     { 0xe2, 0xe2 }, // MSR_PKG_CST_CONFIG_CONTROL.
     { 0xe4, 0xe4 }, // MSR_IO_CAPTURE_BASE.
     { 0x140, 0x140 }, // MSR_FEATURE_ENABLES.
     { 0x1a2, 0x1a2 }, // MSR_TEMPERATURE_TARGET.
+    { 0x1a4, 0x1a4 }, // MSR_PREFETCH_CONTROL.
     { 0x1a6, 0x1a7 }, // MSR_OFFCORE_RSP_0 to MSR_OFFCORE_RSP_1.
     { 0x1aa, 0x1aa }, // MSR_MISC_PWR_MGMT.
     { 0x1ad, 0x1ad }, // MSR_PRIMARY_TURBO_RATIO_LIMIT.
