@@ -122,14 +122,17 @@ uint32_t usb_handoff_ehci_legacy_cap(struct pci_cfg_addr a, uintptr_t base) {
     return 0;
 }
 
-// xHCI 1.2, 4.22.1.
+// xHCI 1.2, 4.22.1. The OS Owned semaphore is set whoever owns the controller,
+// and stays set, which keeps the firmware from taking it back as the machine
+// sleeps, as Linux 7.3.8 has it (drivers/usb/host/pci-quirks.c,
+// quirk_usb_handoff_xhci()).
 static bool xhci_take(uintptr_t base, size_t size, struct release *r) {
     uint32_t at = usb_handoff_xhci_legacy_cap(base, size);
     if (at != 0) {
         uint32_t cap = *reg(base, at);
+        *reg(base, at) = cap | USBLEGSUP_OS_OWNED;
         if ((cap & USBLEGSUP_BIOS_OWNED) != 0) {
             r->owned = true;
-            *reg(base, at) = cap | USBLEGSUP_OS_OWNED;
             if (!reg_wait(base, at, USBLEGSUP_BIOS_OWNED, 0, RELEASE_US)) {
                 r->forced = true;
                 *reg(base, at) = (cap | USBLEGSUP_OS_OWNED) & ~USBLEGSUP_BIOS_OWNED;
