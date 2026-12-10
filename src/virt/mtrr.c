@@ -20,7 +20,10 @@
 #include <stdint.h>
 #include <virt/mtrr.h>
 #include <lib/util.h>
+#include <sys/cpu.h>
+#include <sys/mm.h>
 #include <sys/x86.h>
+#include <virt/gpt.h>
 #include <virt/pci_plan.h>
 #include <virt/vcpu.h>
 #include <virt/virt.h>
@@ -51,6 +54,16 @@
 #define FIXED_UC 0
 
 #define FIXED_VGA 2
+
+// The fixed ranges' first addresses, by the size of their units, below 1 MiB
+// (SDM 325462-093 Vol. 3A, 14.11.2.2).
+#define FIXED_16K_BASE 0x80000
+#define FIXED_4K_BASE 0xc0000
+#define FIXED_END 0x100000
+
+// AMD's SYSCFG.MtrrTom2En and Tom2ForceMemTypeWB (APM 24593 rev. 3.46, 3.2.1).
+#define SYSCFG_TOM2_EN ((uint64_t)1 << 21)
+#define SYSCFG_TOM2_FORCE_WB ((uint64_t)1 << 22)
 
 // The memory types the MTRRs take (SDM 325462-093 Vol. 3A, 14.11.2.1).
 static bool type_valid(uint8_t type) {
@@ -118,6 +131,7 @@ void mtrr_vcpu_init(struct vcpu *v) {
         v->mtrr_variable[2 * n + 1] = (~(size - 1) & v->mtrr_address_mask) | PHYSMASK_VALID;
         base += size;
     }
+    mtrr_changed(v);
 }
 
 bool mtrr_rdmsr(struct vcpu *v, uint32_t msr, uint64_t *value, bool *fault) {
@@ -177,5 +191,115 @@ bool mtrr_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool *fault) {
     } else {
         return false;
     }
+    if (!*fault) {
+        mtrr_changed(v);
+    }
     return true;
+}
+
+// The fixed range's type for gpt, below 1 MiB, and where its unit ends.
+static uint8_t fixed_type(const struct mtrr_state *state, uintptr_t gpa, uintptr_t *end) {
+    size_t reg;
+    size_t unit;
+    size_t index;
+    if (gpa < FIXED_16K_BASE) {
+        unit = 0x10000;
+        index = gpa / unit;
+        reg = 0;
+    } else if (gpa < FIXED_4K_BASE) {
+        unit = 0x4000;
+        index = (gpa - FIXED_16K_BASE) / unit;
+        reg = 1 + index / 8;
+    } else {
+        unit = 0x1000;
+        index = (gpa - FIXED_4K_BASE) / unit;
+        reg = 3 + index / 8;
+    }
+    *end = align_down(gpa, unit) + unit;
+    return (uint8_t)(state->fixed[reg] >> (8 * (index % 8)));
+}
+
+// Two variable ranges' types where both hold, as Linux 7.3 combines them
+// (get_effective_type()), after SDM 325462-093 Vol. 3A, 14.11.4.1.
+static uint8_t overlap_type(uint8_t first, uint8_t second) {
+    if (first == MT_UC || second == MT_UC) {
+        return MT_UC;
+    }
+    if ((first == MT_WB && second == MT_WT) || (first == MT_WT && second == MT_WB)) {
+        return MT_WT;
+    }
+    return first == second ? first : MT_UC;
+}
+
+uint8_t mtrr_type(const struct mtrr_state *state, uintptr_t gpa, uintptr_t limit, uintptr_t *end) {
+    *end = limit;
+    if ((state->def_type & DEF_TYPE_E) == 0) {
+        return MT_UC;
+    }
+    if ((state->def_type & DEF_TYPE_FE) != 0 && gpa < FIXED_END) {
+        uintptr_t unit_end;
+        uint8_t type = fixed_type(state, gpa, &unit_end);
+        *end = unit_end < limit ? unit_end : limit;
+        return type;
+    }
+    // Each variable range from its base, its size from its mask as if the mask
+    // were contiguous, as Linux 7.3 takes it (get_mtrr_size()).
+    bool matched = false;
+    uint8_t type = 0;
+    for (size_t i = 0; i < MTRR_VARIABLE_COUNT; i++) {
+        uint64_t mask = state->variable[2 * i + 1];
+        if ((mask & PHYSMASK_VALID) == 0) {
+            continue;
+        }
+        uintptr_t base = state->variable[2 * i] & state->address_mask;
+        uintptr_t range_end = base + (~mask & state->address_mask) + PAGE_SIZE;
+        if (gpa >= base && gpa < range_end) {
+            uint8_t range_type = (uint8_t)state->variable[2 * i];
+            type = matched ? overlap_type(type, range_type) : range_type;
+            matched = true;
+            if (range_end < *end) {
+                *end = range_end;
+            }
+        } else if (gpa < base && base < *end) {
+            *end = base;
+        }
+    }
+    if ((state->def_type & DEF_TYPE_FE) != 0 && gpa < FIXED_END && FIXED_END < *end) {
+        *end = FIXED_END;
+    }
+    if (matched) {
+        return type;
+    }
+    // AMD's write-back default between 4 GiB and TOP_MEM2.
+    if (state->tom2_wb > FOUR_GIB) {
+        if (gpa < FOUR_GIB && FOUR_GIB < *end) {
+            *end = FOUR_GIB;
+        } else if (gpa >= FOUR_GIB && gpa < state->tom2_wb) {
+            if (state->tom2_wb < *end) {
+                *end = state->tom2_wb;
+            }
+            return MT_WB;
+        }
+    }
+    return (uint8_t)state->def_type;
+}
+
+void mtrr_changed(struct vcpu *v) {
+    if (!v->cpu->bsp) {
+        return;
+    }
+    struct mtrr_state state = {
+        .def_type = v->mtrr_def_type, .address_mask = v->mtrr_address_mask
+    };
+    for (size_t i = 0; i < MTRR_FIXED_COUNT; i++) {
+        state.fixed[i] = v->mtrr_fixed[i];
+    }
+    for (size_t i = 0; i < 2 * MTRR_VARIABLE_COUNT; i++) {
+        state.variable[i] = v->mtrr_variable[i];
+    }
+    uint64_t tom2 = SYSCFG_TOM2_EN | SYSCFG_TOM2_FORCE_WB;
+    if (!virt_vmx && (v->amd_syscfg & tom2) == tom2) {
+        state.tom2_wb = v->amd_top_mem2;
+    }
+    gpt_guest_types(&state);
 }

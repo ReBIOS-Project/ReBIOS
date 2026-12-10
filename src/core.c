@@ -41,6 +41,7 @@
 #include <virt/cbtable.h>
 #include <virt/cpuid.h>
 #include <virt/ferr.h>
+#include <virt/gpt.h>
 #include <virt/hpet.h>
 #include <virt/igfx.h>
 #include <virt/io.h>
@@ -106,6 +107,7 @@ static void bsp_main(void *arg) {
     msr_init();
     pmu_cpu_init(cpu);
     cpuid_cpu_init(cpu);
+    gpt_cpu_init();
     mwait_cpu_init(cpu);
     mtrr_init();
 

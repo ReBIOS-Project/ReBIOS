@@ -33,6 +33,7 @@
 #include <virt/layout.h>
 #include <virt/microcode.h>
 #include <virt/msr_table.h>
+#include <virt/mtrr.h>
 #include <virt/nsvm.h>
 #include <virt/nvmx.h>
 #include <virt/pci_plan.h>
@@ -804,6 +805,7 @@ void msr_vcpu_init(struct vcpu *v) {
     }
     if (!virt_vmx) {
         amd_memory_init(v);
+        mtrr_changed(v);
         // As the firmware left them, from the vCPU's own processor.
         for (size_t i = 0; i < AMD_PERF_COUNTERS; i++) {
             uint32_t msr = amd_perf_select(i);
@@ -860,6 +862,7 @@ static bool amd_memory_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool 
         *fault = ((value ^ v->amd_syscfg) & ~(uint64_t)SYSCFG_GUEST) != 0;
         if (!*fault) {
             v->amd_syscfg = value;
+            mtrr_changed(v);
         }
     } else if (msr >= MSR_AMD_IORR_BASE0 && msr <= MSR_AMD_IORR_MASK1) {
         bool base = (msr - MSR_AMD_IORR_BASE0) % 2 == 0;
@@ -876,6 +879,7 @@ static bool amd_memory_wrmsr(struct vcpu *v, uint32_t msr, uint64_t value, bool 
             v->amd_top_mem = top;
         } else if (!*fault) {
             v->amd_top_mem2 = top;
+            mtrr_changed(v);
         }
     } else if (msr == MSR_AMD_MMIO_CFG_BASE) {
         v->amd_mmio_cfg_base = value & (MMIO_CFG_BASE_MASK | MMIO_CFG_BUS_RANGE | MMIO_CFG_ENABLE);

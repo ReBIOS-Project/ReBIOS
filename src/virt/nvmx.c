@@ -1999,8 +1999,10 @@ static void pml_watch_check(struct nvmx *n) {
 // logs page modifications (pml_watch_check()). Supervisor shadow-stack
 // accesses, which write without the leaf's write access (31.3.3.2), are let
 // through where the hypervisor's EPT has the page writable, and wait for the
-// dirty flag as writes do. Where the hypervisor's memory type is not
-// write-back, it wins but over uncacheable.
+// dirty flag as writes do. Devices' memory, which the hypervisor maps
+// uncacheable, takes the guest's type only where that is uncacheable or
+// write-combining (gpt.c), and RAM takes write-back where the guest's types do
+// not apply to RAM (gpt_guest_ram_types()).
 static uint64_t ept02_leaf(
     const struct nvmx *n,
     const struct ept12_walk *w,
@@ -2053,9 +2055,12 @@ static uint64_t ept02_leaf(
     }
     uint64_t type = (w->leaf >> EPT_MEMTYPE_SHIFT) & 7;
     bool ipat = (w->leaf & EPT_IPAT) != 0;
-    if (memtype != MT_WB && type != MT_UC) {
-        type = memtype;
+    if (memtype != MT_WB && type != MT_UC && type != MT_WC) {
+        type = MT_UC;
         ipat = false;
+    } else if (memtype == MT_WB && !gpt_guest_ram_types()) {
+        type = MT_WB;
+        ipat = true;
     }
     e |= type << EPT_MEMTYPE_SHIFT | EPT_ACCESSED;
     if (ipat) {

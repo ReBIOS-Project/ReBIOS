@@ -1544,8 +1544,8 @@ static uint8_t npt12_memtype(const struct nsvm *n, const struct npt12_walk *w) {
 // An NPT02 leaf for the guest's mapping and the hypervisor's. Writes wait for
 // the guest's dirty flag, which the leaf then takes as set until the guest
 // flushes its guest's translations, as a processor's TLB may (APM 24593 rev.
-// 3.46, 15.16). Where the hypervisor's memory type is not write-back, it wins
-// but over uncacheable.
+// 3.46, 15.16). Devices' memory, which the hypervisor maps uncacheable, takes
+// the guest's type only where that is uncacheable or write-combining (gpt.c).
 static uint64_t npt02_leaf(
     const struct nsvm *n,
     const struct npt12_walk *w,
@@ -1555,8 +1555,8 @@ static uint64_t npt02_leaf(
     size_t level
 ) {
     uint8_t type = npt12_memtype(n, w);
-    if (memtype != MT_WB && type != MT_UC) {
-        type = memtype;
+    if (memtype != MT_WB && type != MT_UC && type != MT_WC) {
+        type = MT_UC;
     }
     bool writable = w->writable && (prot & GPT_W) != 0 && (w->leaf & PTE_D) != 0;
     uint64_t e = gpt_npt_leaf(

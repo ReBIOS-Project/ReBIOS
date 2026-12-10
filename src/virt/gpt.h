@@ -41,6 +41,17 @@ void gpt_init(bool ept, bool huge_pages, bool dirty_flags);
 // The tables the processor walks now, which gpt_mask_a20() switches.
 uintptr_t gpt_root(void);
 
+struct mtrr_state;
+
+// For each processor, before it runs the guest: whether the guest's memory
+// types may apply to its RAM there (gpt.c).
+void gpt_cpu_init(void);
+// The guest's MTRRs, the memory types its memory gets from now on.
+void gpt_guest_types(const struct mtrr_state *state);
+// Whether the memory types the guest asks for apply to its RAM (gpt.c); else
+// it is write-back, whatever the guest's PAT or EPT says.
+bool gpt_guest_ram_types(void);
+
 // size and both addresses must be page aligned. prot 0 unmaps. The IOMMU
 // mirrors the mapping, so that device DMA sees the same memory.
 void gpt_map(uintptr_t gpa, uintptr_t hpa, size_t size, uint32_t prot, uint8_t memtype);
@@ -54,7 +65,8 @@ bool gpt_a20_fill(uintptr_t gpa);
 // The guest-physical address the processor reaches for gpa, A20 included.
 uintptr_t gpt_cpu_gpa(uintptr_t gpa);
 
-// Returns false if gpa is unmapped, ignoring A20. memtype may be NULL.
+// Returns false if gpa is unmapped, ignoring A20. memtype, which may be NULL,
+// is ReBIOS's own type for it: write-back, or uncacheable for devices.
 bool gpt_translate(uintptr_t gpa, uint64_t *hpa, uint32_t *prot, uint8_t *memtype);
 // Also the level of the leaf that maps it: 0 for 4 KiB, 1 for 2 MiB, 2 for 1
 // GiB.
