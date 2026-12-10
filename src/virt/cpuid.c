@@ -235,8 +235,11 @@ static const struct leaf_bits amd_leaves[] = {
     // PSE, TSC, MSR, PAE, MCE, CMPXCHG8B, SYSENTER, MTRR, PGE, MCA, CMOV, PAT,
     // PSE36, CLFSH, MMX, FXSR, SSE, SSE2, HTT.
     { 0x1, SUBLEAF_ALL, { 0x0fff0fff, 0xffffffff, 0x76fa320b, 0x178bf9ff } },
-    // EAX smallest line; EBX largest line; ECX EMX, IBE.
-    { 0x5, SUBLEAF_ALL, { 0x0000ffff, 0x0000ffff, 0x00000003, 0x00000000 } },
+    // EAX smallest line; EBX largest line; ECX EMX, IBE; EDX the C0 and C1
+    // sub-states MWAIT has, which the PPRs define (PPR 56713 rev. 3.05,
+    // CPUID_Fn00000005_EDX), as the guest's MWAIT runs on the processor with
+    // its hint (mwait.c).
+    { 0x5, SUBLEAF_ALL, { 0x0000ffff, 0x0000ffff, 0x00000003, 0x000000ff } },
     // EAX ARAT; ECX EffFreq.
     { 0x6, SUBLEAF_ALL, { 0x00000004, 0x00000000, 0x00000001, 0x00000000 } },
     // EAX last subleaf; EBX FSGSBASE, TSC_ADJUST, BMI1, AVX2, SMEP, BMI2,
