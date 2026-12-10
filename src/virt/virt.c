@@ -122,6 +122,10 @@ bool virt_init(void) {
         // Only the MSRs the guest gets go to the processor (msr.c).
         memset(msr_bitmap, 0xff, VMX_MSR_BITMAP_PAGES * PAGE_SIZE);
         gpt_init(true, vmx_ept_huge_pages(), vmx_ept_dirty_flags());
+        // EFER's bits follow what CPUID shows the guest, which its
+        // IA32_MISC_ENABLE's XD disable changes (exit.c), as Linux 7.3.8's KVM
+        // checks its writes (__kvm_valid_efer()).
+        virt_intercept_msr(MSR_EFER, false, true);
     } else if (!intel && svm_supported()) {
         virt_vmx = false;
         io_bitmap = page_alloc(SVM_IOPM_PAGES);

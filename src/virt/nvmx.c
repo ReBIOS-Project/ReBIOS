@@ -2502,9 +2502,10 @@ static bool msr_write(struct vcpu *v, uint32_t msr, uint64_t value) {
     }
     switch (msr) {
         case MSR_EFER: {
-            // WRMSR leaves LMA alone.
+            // WRMSR leaves LMA alone, and takes the bits that CPUID shows the
+            // guest.
             uint64_t old = vmx_read(VMCS_GUEST_EFER);
-            if ((value & ~(uint64_t)(EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE)) != 0) {
+            if ((value & ~cpuid_efer_allowed(v)) != 0) {
                 return false;
             }
             vmx_write(VMCS_GUEST_EFER, (value & ~(uint64_t)EFER_LMA) | (old & EFER_LMA));

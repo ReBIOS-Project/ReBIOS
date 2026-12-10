@@ -251,15 +251,20 @@ bool exit_msr_write(struct vcpu *v, uint32_t msr, uint64_t value) {
      || nsvm_wrmsr(v, msr, value, &fault)) {
         return !fault;
     }
-    if (!virt_vmx && msr == MSR_EFER) {
+    if (msr == MSR_EFER) {
         if ((value & ~cpuid_efer_allowed(v)) != 0) {
             return false;
         }
-        uint64_t old = v->vmcb->save.efer;
-        // LME changes only while paging is off (APM 24593 rev. 3.46, 14.6.2),
-        // as Linux 7.3.8's KVM checks (set_efer()).
+        uint64_t old = vcpu_efer(v);
+        // LME changes only while paging is off, and WRMSR leaves LMA alone
+        // (APM 24593 rev. 3.46, 14.6.2; SDM 325462-093 Vol. 3A, 5.1.1 and
+        // 5.1.2), as Linux 7.3.8's KVM checks (set_efer()).
         if ((vcpu_cr0(v) & CR0_PG) != 0 && ((old ^ value) & EFER_LME) != 0) {
             return false;
+        }
+        if (virt_vmx) {
+            vmx_write(VMCS_GUEST_EFER, (value & ~(uint64_t)EFER_LMA) | (old & EFER_LMA));
+            return true;
         }
         v->vmcb->save.efer = (value & ~(uint64_t)EFER_LMA) | (old & EFER_LMA) | EFER_SVME;
         nsvm_set_svme(v, (value & EFER_SVME) != 0);
