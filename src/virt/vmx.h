@@ -133,6 +133,7 @@
 #define VMCS_PROC_CONTROLS2 0x401e
 #define VMCS_PLE_GAP 0x4020
 #define VMCS_PLE_WINDOW 0x4022
+#define VMCS_INSTRUCTION_TIMEOUT 0x4024
 #define VMCS_VM_INSTR_ERROR 0x4400
 #define VMCS_EXIT_REASON 0x4402
 #define VMCS_EXIT_INTR_INFO 0x4404
@@ -269,6 +270,7 @@
 #define PROC2_TSC_SCALING ((uint32_t)1 << 25)
 #define PROC2_USER_WAIT_PAUSE ((uint32_t)1 << 26)
 #define PROC2_BUS_LOCK_DETECTION ((uint32_t)1 << 30)
+#define PROC2_INSTRUCTION_TIMEOUT ((uint32_t)1 << 31)
 
 // Tertiary processor-based VM-execution controls (SDM 325462-093 Vol. 3C,
 // Table 27-8).

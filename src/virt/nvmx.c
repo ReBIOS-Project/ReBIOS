@@ -149,7 +149,7 @@ static const uint16_t fields[] = {
     0x6814, 0x6816, 0x6818, 0x681a, 0x681c, 0x681e, 0x6820, 0x6822, 0x6824,
     0x6826, 0x6828, 0x682a, 0x682c, 0x6c00, 0x6c02, 0x6c04, 0x6c06, 0x6c08,
     0x6c0a, 0x6c0c, 0x6c0e, 0x6c10, 0x6c12, 0x6c14, 0x6c16, 0x6c18, 0x6c1a,
-    0x6c1c, 0x2812
+    0x6c1c, 0x2812, 0x4024
 };
 
 #define FIELD_COUNT ARRAY_COUNT(fields)
@@ -356,7 +356,8 @@ static unsigned int ept02_budget;
    | PROC2_INVPCID | PROC2_VMFUNC | PROC2_VMCS_SHADOWING \
    | PROC2_RDSEED_EXITING | PROC2_PML | PROC2_XSAVES \
    | PROC2_MBEC | PROC2_TSC_SCALING | PROC2_USER_WAIT_PAUSE \
-   | PROC2_BUS_LOCK_DETECTION | PROC2_EPT_VE | PROC2_SPP)
+   | PROC2_BUS_LOCK_DETECTION | PROC2_EPT_VE | PROC2_SPP \
+   | PROC2_INSTRUCTION_TIMEOUT)
 #define PROC3_EMULATED \
     (PROC3_HLAT | PROC3_EPT_PAGING_WRITE | PROC3_GUEST_PAGING_VERIFY | PROC3_IPI_VIRT \
    | PROC3_MSR_LIST | PROC3_SPEC_CTRL_VIRT | PROC3_APIC_TIMER_VIRT)
@@ -707,6 +708,9 @@ static bool field_offered(uint32_t field) {
         }
         case VMCS_XSS_EXIT_BITMAP: {
             return (proc2 & PROC2_XSAVES) != 0;
+        }
+        case VMCS_INSTRUCTION_TIMEOUT: {
+            return (proc2 & PROC2_INSTRUCTION_TIMEOUT) != 0;
         }
         case VMCS_VMFUNC_CONTROLS: {
             return (proc2 & PROC2_VMFUNC) != 0;
@@ -3384,6 +3388,11 @@ static void write_vmcs02(struct vcpu *v, struct nvmx *n, const struct l1_values 
     vmx_write(VMCS_PIN_CONTROLS, c.pin);
     vmx_write(VMCS_PROC_CONTROLS, c.proc);
     vmx_write(VMCS_PROC_CONTROLS2, c.proc2);
+    // The guest's instruction timeout, whose exits are its own (SDM 325462-093
+    // Vol. 3C, 27.6.24 and 28.2).
+    if ((proc2 & PROC2_INSTRUCTION_TIMEOUT) != 0) {
+        vmx_write(VMCS_INSTRUCTION_TIMEOUT, get12(n, VMCS_INSTRUCTION_TIMEOUT));
+    }
     // The guest's MSR-list instructions run as its guest's, against VMCS02's
     // MSR bitmap, and its virtualisation of IA32_SPEC_CTRL with its own mask
     // and shadow, which the processor's WRMSRs write.
