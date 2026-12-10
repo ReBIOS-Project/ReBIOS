@@ -458,6 +458,9 @@ _Static_assert(
 #define SVM_FEATURE_VMCB_ADDR_CHECK ((uint32_t)1 << 28)
 #define SVM_FEATURE_BUS_LOCK_THRESHOLD ((uint32_t)1 << 29)
 #define SVM_FEATURE_IDLE_HLT ((uint32_t)1 << 30)
+// Bit 31, which only the PPRs document (PPR 57238 rev. 0.49,
+// CPUID_Fn8000000A_EDX).
+#define SVM_FEATURE_ENHANCED_SHUTDOWN ((uint32_t)1 << 31)
 
 // Nested paging and what goes with it, at offset 090h.
 #define SVM_NP_ENABLE ((uint64_t)1 << 0)

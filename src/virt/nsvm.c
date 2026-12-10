@@ -637,7 +637,7 @@ struct cpuid_regs nsvm_cpuid(void) {
                       | SVM_FEATURE_V_SPEC_CTRL | (caps->ssscheck ? SVM_FEATURE_SSSCHECK : 0)
                       | (svm_caps()->vls ? SVM_FEATURE_VLS : 0) | SVM_FEATURE_AVIC
                       | (svm_caps()->vnmi ? SVM_FEATURE_VNMI : 0) | SVM_FEATURE_X2AVIC
-                      | SVM_FEATURE_EXT_LVT_AVIC_ACCESS;
+                      | SVM_FEATURE_EXT_LVT_AVIC_ACCESS | SVM_FEATURE_ENHANCED_SHUTDOWN;
     return (struct cpuid_regs){
         svm.eax & (0xff | (caps->gaat ? CPUID_8000000A_EAX_GAAT_PREFIX : 0)), caps->nasid - 1,
         svm.ecx & (CPUID_8000000A_ECX_PML | CPUID_8000000A_ECX_PW
@@ -2857,6 +2857,11 @@ bool nsvm_inject_again(struct vcpu *v, uint64_t event) {
     return true;
 }
 
+// A shutdown of the guest's guest that the hypervisor finds itself exits to
+// the guest where VMCB12 intercepts it. Its EXITINFO1 is 0, as no manual says
+// what the processor puts there where it offers it (PPR 57238 rev. 0.49,
+// CPUID_Fn8000000A_EDX); the processor's own SHUTDOWN exits reach the guest
+// with the processor's.
 bool nsvm_shutdown(struct vcpu *v) {
     struct nsvm *n = v->nsvm;
     if (n == NULL || !n->in_l2 || (n->intercepts[3] & SVM_INTERCEPT_SHUTDOWN) == 0) {

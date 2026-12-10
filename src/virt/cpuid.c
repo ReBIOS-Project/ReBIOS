@@ -247,9 +247,11 @@ static const struct leaf_bits amd_leaves[] = {
     // AVX512_IFMA, CLFLUSHOPT, CLWB, AVX512CD, SHA, AVX512BW, AVX512VL; ECX
     // AVX512_VBMI, UMIP, PKU, AVX512_VBMI2, CET_SS, GFNI, VAES, VPCLMULQDQ,
     // AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ, LA57, RDPID, bus lock
-    // trap, MOVDIRI, MOVDIR64B; EDX FSRM, AVX512_FP16, L1D flush (FSRM as SDM
-    // 325462-093 Vol. 1, chapter 21 defines it).
-    { 0x7, 0, { 0xffffffff, 0xf1bf97ab, 0x19415fce, 0x10800010 } },
+    // trap, MOVDIRI, MOVDIR64B; EDX FSRM, AVX512_VP2INTERSECT, which Family
+    // 1Ah's PPRs define (PPR 57238 rev. 0.49, CPUID_Fn00000007_EDX_x00),
+    // AVX512_FP16, L1D flush (FSRM as SDM 325462-093 Vol. 1, chapter 21
+    // defines it).
+    { 0x7, 0, { 0xffffffff, 0xf1bf97ab, 0x19415fce, 0x10800110 } },
     // EAX AVX_VNNI, AVX512_BF16, FRED, LKGS, AVX_IFMA; EDX AVX_VNNI_INT8,
     // AVX_NE_CONVERT.
     { 0x7, 1, { 0x00860030, 0x00000000, 0x00000000, 0x00000030 } },
@@ -266,7 +268,9 @@ static const struct leaf_bits amd_leaves[] = {
     // EAX counter size, overflow; EBX scale; ECX last RMID; EDX occupancy,
     // bandwidth 0, bandwidth 1.
     { 0xf, 1, { 0x000001ff, 0xffffffff, 0xffffffff, 0x00000007 } },
-    // EBX L3 allocation.
+    // EBX L3 allocation, not L2CacheAllocTech, whose enumeration and mask MSRs
+    // no PPR documents, the processors they describe reporting it clear (PPR
+    // 57238 rev. 0.49, CPUID_Fn00000010_EBX_x00).
     { 0x10, 0, { 0x00000000, 0x00000002, 0x00000000, 0x00000000 } },
     // EAX mask length; EBX shared mask; ECX CDP; EDX last COS.
     { 0x10, 1, { 0x0000001f, 0xffffffff, 0x00000004, 0x0000ffff } },
@@ -296,19 +300,23 @@ static const struct leaf_bits amd_leaves[] = {
     // EBX MCA overflow recovery, SUCCOR, HWA, scalable MCA, MCA query MSRs;
     // ECX power sample ratio; EDX TS, FID, VID, TTP, TM, 100 MHz steps,
     // HwPstate, invariant TSC, CPB, EffFreqRO, ProcFeedbackInterface,
-    // ProcPowerReporting, CppcPerfPriority.
-    { 0x80000007, SUBLEAF_ALL, { 0x00000000, 0x0000800f, 0xffffffff, 0x00011fdf } },
+    // ProcPowerReporting, ConnectedStandby, FastCPPC, CppcPerfPriority
+    // (ConnectedStandby and FastCPPC as PPR 57238 rev. 0.49,
+    // CPUID_Fn80000007_EDX, defines them).
+    { 0x80000007, SUBLEAF_ALL, { 0x00000000, 0x0000800f, 0xffffffff, 0x0001bfdf } },
     // EAX physical bits, linear bits; EBX CLZERO, InstRetCntMsr,
     // RstrFpErrPtrs, INVLPGB, RDPRU, BE, WBNOINVD, IBPB, INT_WBINVD, IBRS,
     // STIBP, IBRS always on, STIBP always on, IBRS preferred, IBRS same mode,
     // LMSLE unsupported, SSBD, SSBD not required, CPPC, PSFD, BTC_NO,
-    // IBPB_RET; ECX cores, APIC ID size, PerfTsc size; EDX INVLPGB count,
-    // RDPRU registers.
-    { 0x80000008, SUBLEAF_ALL, { 0x0000ffff, 0x7d1ff25f, 0x0003f0ff, 0x00ffffff } },
+    // IBPB_RET; ECX cores, in 12 bits as Family 1Ah's PPRs have them (PPR
+    // 57238 rev. 0.49, CPUID_Fn80000008_ECX), APIC ID size, PerfTsc size; EDX
+    // INVLPGB count, RDPRU registers.
+    { 0x80000008, SUBLEAF_ALL, { 0x0000ffff, 0x7d1ff25f, 0x0003ffff, 0x00ffffff } },
     // EAX 1 GiB TLB; EBX 1 GiB TLB.
     { 0x80000019, SUBLEAF_ALL, { 0xffffffff, 0xffffffff, 0x00000000, 0x00000000 } },
-    // EAX FP128, MOVU, FP256.
-    { 0x8000001a, SUBLEAF_ALL, { 0x00000007, 0x00000000, 0x00000000, 0x00000000 } },
+    // EAX FP128, MOVU, FP256, FP512 (PPR 57238 rev. 0.49,
+    // CPUID_Fn8000001A_EAX).
+    { 0x8000001a, SUBLEAF_ALL, { 0x0000000f, 0x00000000, 0x00000000, 0x00000000 } },
     // EAX type, level, self-initialising, fully associative, sharing; EBX line
     // size, partitions, ways; ECX sets; EDX WBINVD scope, inclusive.
     { 0x8000001d, SUBLEAF_ALL, { 0x03ffc3ff, 0xffffffff, 0xffffffff, 0x00000003 } },
@@ -406,7 +414,9 @@ static const struct last_subleaf amd_last_subleaves[] = {
 #define CPUID_80000001_ECX_NODE_ID ((uint32_t)1 << 19)
 #define CPUID_80000007_EDX_RAPL ((uint32_t)1 << 14)
 #define CPUID_80000008_EBX_PPIN ((uint32_t)1 << 23)
-#define CPUID_80000022_EBX_UMC_COUNTERS ((uint32_t)0x3f << 16)
+// The UMC counter count, in 8 bits as Family 1Ah's PPRs have it (PPR 57238
+// rev. 0.49, CPUID_Fn80000022_EBX).
+#define CPUID_80000022_EBX_UMC_COUNTERS ((uint32_t)0xff << 16)
 #define MSR_AMD_RAPL_PWR_UNIT 0xc0010299
 #define MSR_AMD_PPIN_CTL 0xc00102f0
 #define MSR_AMD_UMC_PERF_CTL0 0xc0010800
