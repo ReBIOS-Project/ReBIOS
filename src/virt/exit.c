@@ -304,8 +304,11 @@ void exit_xsetbv(struct vcpu *v) {
     uint32_t index = (uint32_t)v->gprs.rcx;
     uint64_t value = ((uint64_t)(uint32_t)v->gprs.rdx << 32) | (uint32_t)v->gprs.rax;
 
-    // Only the state components the guest gets.
-    if ((index == 0 && (value & ~cpuid_xcr0_allowed()) != 0) || !xsetbv_safe(index, value)) {
+    // Only the state components the guest gets, and at CPL 0 alone: SVM's
+    // intercept comes before the processor checks the CPL, as Linux 7.3's KVM
+    // has it (x86.c, kvm_emulate_xsetbv(); svm.c, x86_intercept_map[]).
+    if (vcpu_cpl(v) != 0 || (index == 0 && (value & ~cpuid_xcr0_allowed()) != 0)
+     || !xsetbv_safe(index, value)) {
         vcpu_inject_exception(v, 13, true, 0);
         return;
     }

@@ -380,10 +380,13 @@ void svm_vcpu_power_on(struct vcpu *v) {
     if (svm_caps()->vnmi) {
         c->vintr |= SVM_VINTR_NMI_ENABLE;
     }
-    // MONITOR and MWAIT are carried out in the hypervisor (mwait.c).
+    // MONITOR and MWAIT are carried out in the hypervisor (mwait.c), and so is
+    // XSETBV, for XCR0 to take only the state components the guest gets, as
+    // VMX has it exit unconditionally.
     c->intercept_misc2 = SVM_INTERCEPT_VMRUN | SVM_INTERCEPT_VMMCALL | SVM_INTERCEPT_VMLOAD
                        | SVM_INTERCEPT_VMSAVE | SVM_INTERCEPT_STGI | SVM_INTERCEPT_CLGI
-                       | SVM_INTERCEPT_SKINIT | SVM_INTERCEPT_MONITOR | SVM_INTERCEPT_MWAIT;
+                       | SVM_INTERCEPT_SKINIT | SVM_INTERCEPT_MONITOR | SVM_INTERCEPT_MWAIT
+                       | SVM_INTERCEPT_XSETBV;
     c->intercept_misc3 = (svm_caps()->invlpgb ? SVM_INTERCEPT_INVLPGB : 0)
                        | (svm_caps()->idle_hlt ? SVM_INTERCEPT_IDLE_HLT : 0);
     // INITs raise #SX here, and the SVM instructions #GP while the guest's own
@@ -940,6 +943,10 @@ static void svm_handle_exit(struct vcpu *v) {
         }
         case SVM_EXIT_CPUID: {
             exit_cpuid(v);
+            break;
+        }
+        case SVM_EXIT_XSETBV: {
+            exit_xsetbv(v);
             break;
         }
         case SVM_EXIT_CR0_READ: {
