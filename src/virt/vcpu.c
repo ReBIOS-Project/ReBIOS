@@ -1405,6 +1405,10 @@ void vcpu_wait_for_sipi(struct vcpu *v) {
         if ((vector = atomic_load_explicit(&v->sipi, memory_order_seq_cst)) >= 0) {
             break;
         }
+        // Nothing runs after a panic, whose message stays the last.
+        if (log_panicked()) {
+            x86_halt_forever();
+        }
         sleep_check(v);
         if (cpu->bsp) {
             // With interrupts on, for any of them to preempt the USB thread.
