@@ -59,7 +59,7 @@
 #define SAVE_LIMIT 360
 // Room in the store that the others leave for the last save.
 #define LAST_ROOM 8192
-// The least room worth a variable.
+// The least room worth a variable, but for the last save's.
 #define SAVE_MIN 1024
 // Linux 7.3.8 keeps at least this much of the variable store free, a figure
 // from Samsung, some of whose machines stop starting with less
@@ -89,17 +89,19 @@ static _Atomic(bool) due;
 // How many bytes, want at most, a variable named name_size bytes may hold with
 // kept bytes of the store left for later, in *size, as Linux 7.3.8's
 // efi_query_variable_store() decides, the name counted with the data: 0 where
-// the write would leave less than STORE_RESERVE free. With collect, where a
-// write of want bytes would leave too little, a write too large to fit, which
-// fails, first has the firmware collect the store's garbage, where it does
-// that after ExitBootServices().
+// the write would leave less than STORE_RESERVE free; in *full, whether the
+// store's room, rather than the largest variable it takes, keeps that below
+// want. With collect, where a write of want bytes would leave too little, a
+// write too large to fit, which fails, first has the firmware collect the
+// store's garbage, where it does that after ExitBootServices().
 static efi_status room(
     size_t name_size,
     size_t want,
     size_t kept,
     bool wait,
     bool collect,
-    size_t *size
+    size_t *size,
+    bool *full
 ) {
     uint64_t storage, remaining, max_size;
     efi_status status = efi_runtime_query_variable_info(
@@ -129,13 +131,16 @@ static efi_status room(
         );
     }
     *size = 0;
-    if (status != EFI_SUCCESS) {
+    *full = false;
+    if (status != EFI_SUCCESS || max_size <= name_size) {
         return status;
     }
-    if (max_size <= name_size || remaining <= taken) {
+    if (remaining <= taken) {
+        *full = true;
         return EFI_SUCCESS;
     }
     uint64_t fits = remaining - taken;
+    *full = fits < want;
     if (fits > max_size - name_size) {
         fits = max_size - name_size;
     }
@@ -146,10 +151,13 @@ static efi_status room(
 // Writes the text that the log gained since the last save in variables of
 // their own, as far as the store has room: the last save takes the room that
 // the others leave, and may have the firmware collect the store's garbage
-// first.
+// first, and where that room is short of the text, it keeps the text's end,
+// where a panic says why.
 static efi_status save(bool wait, bool last) {
     size_t kept = last ? 0 : LAST_ROOM;
     size_t gap_len = sizeof(gap) - 1;
+    // Whether the last save left out text before what the next variable holds.
+    bool skipped = false;
     while (saved_count < log_saved_count()) {
         if (variables == HANDOFF_LOG_PARTS) {
             return EFI_OUT_OF_RESOURCES;
@@ -160,11 +168,15 @@ static efi_status save(bool wait, bool last) {
         size_t pending = log_saved_count() - saved_count;
         size_t want = gap_len + pending < LOG_SAVED_START ? gap_len + pending : LOG_SAVED_START;
         size_t size;
-        efi_status status = room(sizeof(name), want, kept, wait, last && wait, &size);
+        bool full;
+        efi_status status = room(sizeof(name), want, kept, wait, last && wait, &size, &full);
         if (status != EFI_SUCCESS) {
             return status;
         }
-        if (size < SAVE_MIN && size < gap_len + pending) {
+        if (last && full && size > gap_len) {
+            saved_count = log_saved_count() - (size - gap_len);
+            skipped = true;
+        } else if (size < SAVE_MIN && size < gap_len + pending) {
             return EFI_OUT_OF_RESOURCES;
         }
         size_t first;
@@ -172,10 +184,11 @@ static efi_status save(bool wait, bool last) {
         // Marked where text is lost.
         char *data = text + gap_len;
         size_t data_len = len;
-        if (first != saved_count) {
+        if (first != saved_count || skipped) {
             memcpy(text, gap, gap_len);
             data = text;
             data_len += gap_len;
+            skipped = false;
         }
         status = efi_runtime_set_variable(name, &guid, ATTRIBUTES, data_len, data, wait);
         if (status != EFI_SUCCESS) {
