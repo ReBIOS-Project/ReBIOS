@@ -145,9 +145,13 @@ NASMFLAGS := -g
 # User controllable linker flags. We set none by default.
 LDFLAGS :=
 
+# The goals to make: those given, as make itself records them, or else the
+# default one.
+override GOALS := $(if $(filter default,$(origin MAKECMDGOALS)),$(MAKECMDGOALS),all)
+
 # The goals other than cleaning, uninstalling, and making a release tarball,
 # which need neither the dependencies nor a toolchain.
-override BUILD_GOALS := $(filter-out clean distclean dist uninstall,$(or $(value MAKECMDGOALS),all))
+override BUILD_GOALS := $(filter-out clean distclean dist uninstall,$(GOALS))
 
 # Ensure the dependencies have been obtained, and set up the toolchain
 # helper, which makes Clang target the architecture.
@@ -162,7 +166,7 @@ ifneq ($(BUILD_GOALS),)
     # The oldest versions that the build and its dependencies work with.
     override TCH_MIN_GCC := 12
     override TCH_MIN_CLANG := 12
-    override TCH_MIN_LLD := 9
+    override TCH_MIN_DRIVER_LD_LLD := 9
     override TCH_TOOLS := OBJCOPY
     override TCH_CROSS_HINT := use TOOLCHAIN=llvm or a cross compiler for x86_64 with TOOLCHAIN_PREFIX
     include gmake-toolchain-helper/init.mk
@@ -228,45 +232,43 @@ override LDFLAGS += \
     -Wl,-T,picoefi/src/x86_64/link_script.lds \
     -Wl,-m,elf_x86_64
 
-# Check the toolchain with the internal flags, which also makes Clang link
-# with LLD unless LDFLAGS picks another linker.
+# Check the toolchain, and add the flags that depend on it, for the goals that
+# build something.
 ifneq ($(BUILD_GOALS),)
+    # Check the toolchain with the internal flags, which also makes Clang link
+    # with LLD unless LDFLAGS picks another linker.
     include gmake-toolchain-helper/check.mk
-endif
 
-# Flags that depend on the toolchain. When nothing is to be built, the
-# helper is not included: its macros expand to nothing, and TCH_CC_IS_CLANG
-# is empty.
-override CFLAGS += \
-    $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fno-stack-clash-protection)
-override CFLAGS += \
-    $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
-
-# Older GCCs need this for ms_abi calls. Clang has no such flag.
-ifneq ($(TCH_CC_IS_CLANG),1)
+    # Flags that depend on the toolchain.
     override CFLAGS += \
-        -maccumulate-outgoing-args
-endif
+        $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fno-stack-clash-protection)
+    override CFLAGS += \
+        $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
 
-# Tell the compiler as well if it takes the flag, as it otherwise passes
-# its own default on to the linker.
-override LDFLAGS += \
-    $(call TCH_DRIVER_HAS_LINK_FLAG,-pie)
-
-# Pack relative relocations where the linker can and objcopy takes them, as
-# RELR tables take a fraction of the room. LLD before 15 only knows
-# --pack-dyn-relocs.
-override RELR_LDFLAGS := $(call TCH_LINKER_HAS_Z_FLAG,pack-relative-relocs)
-ifeq ($(RELR_LDFLAGS),)
-    ifneq ($(call TCH_LINKER_HAS_FLAG,--pack-dyn-relocs),)
-        override RELR_LDFLAGS := -Wl,--pack-dyn-relocs=relr
+    # Older GCCs need this for ms_abi calls. Clang has no such flag.
+    ifneq ($(TCH_CC_IS_CLANG),1)
+        override CFLAGS += \
+            -maccumulate-outgoing-args
     endif
-endif
-override LDFLAGS += \
-    $(call TCH_DRIVER_LINKS_WITH,$(RELR_LDFLAGS))
 
-# Check that the linker links correctly, now that the flags are final.
-ifneq ($(BUILD_GOALS),)
+    # Tell the compiler as well if it takes the flag, as it otherwise passes
+    # its own default on to the linker.
+    override LDFLAGS += \
+        $(call TCH_DRIVER_HAS_LINK_FLAG,-pie)
+
+    # Pack relative relocations where the linker can and objcopy takes them, as
+    # RELR tables take a fraction of the room. LLD before 15 only knows
+    # --pack-dyn-relocs.
+    override RELR_LDFLAGS := $(call TCH_LINKER_HAS_Z_FLAG,pack-relative-relocs)
+    ifeq ($(RELR_LDFLAGS),)
+        ifneq ($(call TCH_LINKER_HAS_FLAG,--pack-dyn-relocs),)
+            override RELR_LDFLAGS := -Wl,--pack-dyn-relocs=relr
+        endif
+    endif
+    override LDFLAGS += \
+        $(call TCH_DRIVER_LINKS_WITH,$(RELR_LDFLAGS))
+
+    # Check that the linker links correctly, now that the flags are final.
     include gmake-toolchain-helper/link.mk
 endif
 
@@ -417,7 +419,7 @@ distclean: clean
 
 # Release tarballs are named after the commit's tag, without its "v", or else
 # after its abbreviated hash, and their files are dated as the commit is.
-ifneq ($(filter dist,$(MAKECMDGOALS)),)
+ifneq ($(filter dist,$(GOALS)),)
     override DIST_OUTPUT := $(OUTPUT)-$(shell git describe --exact-match --tags 2>/dev/null | sed 's/^v//' | grep . || printf 'g%s' "$$(git rev-parse --short HEAD)")
     override DIST_DATE := $(shell TZ=UTC0 git -c log.showSignature=false log -1 --pretty=%cd --date='format-local:%Y%m%d%H%M')
 endif

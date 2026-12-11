@@ -70,7 +70,7 @@ clone_repo_commit \
 clone_repo_commit \
     https://github.com/osdev0/gmake-toolchain-helper.git \
     gmake-toolchain-helper \
-    463d7e546ea95b967adb52a1c77c89fe38e26eac
+    0d9adc0683cec68fca3145f2361f10469ca60847
 
 clone_repo_commit \
     https://github.com/PicoEFI/PicoEFI.git \
