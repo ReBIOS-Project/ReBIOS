@@ -1,3 +1,96 @@
+2026-12-11  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 0.15.0 ***
+
+    Noteworthy changes compared to the previous release, 0.14.4:
+
+    New features:
+        - Give the guest's memory the types that its MTRRs give it, as on a
+          PC, where they had no effect: memory that they make uncacheable,
+          write-combining, write-through, or write-protected is so for the
+          guest, combined with the guest's PAT as with real MTRRs, and a
+          change of them takes effect at once. Devices' memory stays
+          uncacheable unless the MTRRs make it write-combining, as in Linux's
+          KVM; on Intel's processors without self-snoop, or with the
+          self-snoop errata that Linux knows, RAM stays write-back.
+        - On Intel's Panther Lake, Wildcat Lake, and Clearwater Forest, let
+          the guest reach the model-specific registers of Lunar Lake and
+          Sierra Forest, as Linux drives them alike, where their power
+          limits, energy counters, C-state residencies, and turbo ratios
+          raised #GP.
+        - On AMD's processors, show the guest the CPUID bits that only AMD's
+          PPRs define, which ReBIOS hid: AVX512_VP2INTERSECT,
+          ConnectedStandby, FastCPPC, FP512, and the upper bits of the core
+          count and of the memory controllers' counter count; the guest's
+          own hypervisor sees EnhancedShutdownIntercept where the processor
+          has it.
+        - Give the guest's own VMX the load IA32_BNDCFGS entry and clear
+          IA32_BNDCFGS exit controls where the guest gets MPX, and the
+          instruction timeout where the processor has it, as the processor
+          has them.
+
+    Bug fixes:
+        - Stop the GPU's UEFI driver before the GPU's own video BIOS runs,
+          after its graphics output, as other cards' drivers are stopped
+          before their option ROMs run: a GeForce GT 730's video BIOS took
+          86 s with the driver bound and 0.7 s without (#46), and a GeForce
+          GTX 1080's never finished (#44).
+        - Power the machine off through ACPI S5, and let it sleep in S3, even
+          where the firmware's _PTS fails, as Linux does: a Gigabyte B860
+          DS3H, whose _PTS refers to a name its namespace lacks, hung instead
+          of powering off when Windows XP shut down (#46).
+        - On AMD's processors without NMI virtualisation (before Zen 4), let a
+          hypervisor in the guest take an NMI that its own guest's #VMEXIT
+          left pending at its next STGI, as on hardware, where the NMI exited
+          to it again at each VMRUN without end: Hyper-V hung at its logo on
+          a Ryzen APU (#34).
+        - On AMD's processors, let the guest change HWCR's bits as on the
+          processor, where any change but of five raised #GP: Hyper-V's
+          hypervisor, which sets the IGNNE port emulation bit as it starts,
+          then reset the machine (#34). The bits that ReBIOS carries out
+          itself are each vCPU's own.
+        - On AMD's processors, show the guest MWAIT's C0 and C1 sub-states in
+          CPUID leaf 5, as the processor reports them: Linux logged a
+          firmware bug and used HLT for C1 instead of MWAIT.
+        - On AMD's processors, have the guest's XSETBV turn on only the state
+          components that the guest gets, as on Intel's, and raise #GP
+          outside CPL 0.
+        - Show the guest's own hypervisor its processor's VMCS revision
+          identifier, where it saw ReBIOS's own.
+        - On Intel's processors, refuse the guest's EFER.NXE with #GP while
+          its IA32_MISC_ENABLE's XD disable hides NX, as the processor does,
+          and let the guest reach the hardware prefetchers' control (MSR
+          1A4h) on the models whose MSR tables in Intel's SDM list it, as
+          Linux's cache pseudo-locking writes it.
+        - Run the firmware's _REG methods for the embedded controller also in
+          the scope of a device whose _STA says absent where it stands for a
+          PCI function, as Linux runs them.
+        - Set the OS Owned semaphore of every xHCI controller and leave it
+          set, also where the firmware did not own the controller, as Linux
+          does, which keeps the firmware from taking a controller back as
+          the machine sleeps.
+        - With `save_log = efi`, have the firmware collect its variable
+          store's garbage at a start that deleted the last start's log, as
+          firmware built on EDK II gives that room back only before the OS
+          starts: the log stopped early on such machines (#33, #34). On some
+          machines this takes several seconds at such starts.
+        - With `save_log = efi`, keep the end of the log at its last save,
+          at a panic, reset, or power off, where the variable store has too
+          little room left for all that the log gained, so that a panic's
+          message is kept, where the earliest text was kept instead.
+        - At a panic, also stop the processors that wait for the OS's
+          start-up IPI, which went on printing ReBIOS's USB messages after
+          the panic's.
+
+    Miscellaneous:
+        - Name every exit and hypercall in `profile = true`'s reports, among
+          them SVM's CR0 and CR4 accesses, which showed as "?" (#33), and
+          print port and exit 0 as 0x0000 and 0x000 (#45).
+        - Describe each setting in the README by what it does and its values.
+        - Follow the latest PicoEFI C template: the toolchain is checked, and
+          the flags that depend on it are set, only for the goals that build
+          something, with the latest gmake-toolchain-helper.
+
 2026-12-07  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 0.14.4 ***
