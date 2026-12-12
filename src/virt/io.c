@@ -238,7 +238,7 @@ static const struct io_handler *handler_for(uint16_t port) {
     return NULL;
 }
 
-static uint32_t native(uint16_t port, size_t size, bool in, uint32_t value) {
+uint32_t io_native(uint16_t port, size_t size, bool in, uint32_t value) {
     switch (size) {
         case 1: {
             if (in) {
@@ -286,7 +286,7 @@ void io_dispatch(struct vcpu *v, uint16_t port, size_t size, bool in, uint32_t *
     }
     // Only a nested guest's accesses exit whole on ports the guest is given.
     if (h == NULL && all_given(port, size)) {
-        *value = native(port, size, in, *value);
+        *value = io_native(port, size, in, *value);
         return;
     }
     for (size_t i = 0; i < size; i++) {
@@ -296,7 +296,7 @@ void io_dispatch(struct vcpu *v, uint16_t port, size_t size, bool in, uint32_t *
         if (owner != NULL) {
             owner->access(v, owner->ctx, (uint16_t)(p - owner->base), 1, in, &byte);
         } else if (!virt_io_intercepted(p)) {
-            byte = native(p, 1, in, byte);
+            byte = io_native(p, 1, in, byte);
         } else {
             byte = 0xff;
         }

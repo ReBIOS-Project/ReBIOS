@@ -316,12 +316,12 @@ uint32_t pci_port_read(size_t port, uint32_t offset, size_t size) {
     return value;
 }
 
-uint32_t pci_port_vga_decodes(void) {
+uint32_t pci_port_vga_decodes(const struct pci_enum_function *f) {
     const struct pci_enum_topology *t = pci_enum_topology();
     const struct pci_plan *plan = pci_plan();
-    bool decode_16;
+    size_t root = root_of(t, f);
     for (size_t k = 0; k < port_count; k++) {
-        if (!vga_below(t, plan->ports[k].root, &decode_16)) {
+        if (plan->ports[k].root != root) {
             continue;
         }
         if ((pci_port_read(k, PCI_BRIDGE_CONTROL, 2) & PCI_BRIDGE_CTL_VGA) == 0) {

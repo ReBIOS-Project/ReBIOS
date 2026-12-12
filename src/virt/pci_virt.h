@@ -35,9 +35,9 @@ void pci_virt_init(void);
 // of the guest's memory, as laid out by the boot processor's, and keeps the
 // guest's BARs to what every processor reaches.
 void pci_virt_cpu_init(const struct cpu *cpu);
-// Has the emulated VGA answer the legacy VGA ranges as the guest's PCI
-// configuration routes them to its device (vga_decode()). After vga_init().
-void pci_virt_vga_decode(void);
+// Sends the legacy VGA ranges where the guest's PCI configuration routes them
+// (vga_route()). After vga_init().
+void pci_virt_vga_route(void);
 
 // Registers of a function that another module keeps: read gives the dword at
 // the aligned reg, write merges the bytes of value under mask into it, and

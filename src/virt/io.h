@@ -76,6 +76,9 @@ void io_unwatch(uint16_t base, size_t count);
 // to its port's handler, else to the machine for a port the guest is given,
 // else nowhere, reading all ones.
 void io_dispatch(struct vcpu *v, uint16_t port, size_t size, bool in, uint32_t *value);
+// An access to the machine's port, of 1, 2, or 4 bytes: what it reads, or
+// value.
+uint32_t io_native(uint16_t port, size_t size, bool in, uint32_t value);
 
 // A handler that takes a string of accesses to its ports at once, each as its
 // io_handler's access would take it, in order: data holds count elements of

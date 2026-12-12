@@ -718,6 +718,11 @@ static void vga_ports_access(
     uint32_t *value
 ) {
     (void)ctx;
+    // Among the VGA's, they go where the guest routes those.
+    if (vga_ports_on_host()) {
+        *value = io_native((uint16_t)(VGABIOS_STUB_PORT_VGA + offset), size, in, *value);
+        return;
+    }
     uint32_t result = 0xffffffff;
     if (size == 2) {
         spinlock_acquire(&lock);
@@ -735,9 +740,10 @@ static void vga_ports_access(
 
 bool vgabios_port(uint16_t port, size_t size) {
     uint32_t last = (uint32_t)port + (uint32_t)size;
+    bool vga = port >= VGABIOS_STUB_PORT_VGA
+            && last <= VGABIOS_STUB_PORT_VGA + VGABIOS_STUB_PORT_VGA_COUNT;
     return (port >= VGABIOS_STUB_PORT_ALLOCATE && last <= VGABIOS_STUB_PORT_ALLOCATE + PORT_COUNT)
-        || (port >= VGABIOS_STUB_PORT_VGA
-         && last <= VGABIOS_STUB_PORT_VGA + VGABIOS_STUB_PORT_VGA_COUNT);
+        || (vga && !vga_ports_on_host());
 }
 
 void vgabios_init(void) {

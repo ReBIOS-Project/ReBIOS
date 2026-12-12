@@ -32,10 +32,17 @@ void vga_cpu_init(void);
 // Once every other processor has been started.
 void vga_cpus_started(void);
 bool vga_emulated(void);
-// Whether the legacy VGA ports and the window at A0000h reach the emulated
-// VGA, as the guest's PCI configuration routes them: while they do not, they
-// read all ones and drop writes.
-void vga_decode(bool io, bool memory);
+// Where the guest's PCI configuration routes the legacy VGA ports and the
+// window at A0000h, each: to the emulated VGA, to the host, whose own routing
+// takes them to another card's VGA, or nowhere, where they read all ones and
+// drop writes.
+#define VGA_ROUTE_NONE 0
+#define VGA_ROUTE_EMULATED 1
+#define VGA_ROUTE_HOST 2
+void vga_route(int ports, int window);
+// Whether the legacy VGA ports go to the host, the video BIOS's own among
+// them.
+bool vga_ports_on_host(void);
 // Whether size bytes of ports from port on are all the emulated VGA's.
 bool vga_port_emulated(uint16_t port, size_t size);
 
