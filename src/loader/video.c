@@ -582,6 +582,18 @@ static bool take_vga_decoding(const struct pci_io_device *dev) {
     return taken;
 }
 
+// Turns the VGA device's decoding on, and that of the bridges above it, as a
+// BIOS does, whatever then stands behind its legacy ranges.
+static void vga_device_decodes(const struct pci_io_device *dev) {
+    pci_io_enable_device(dev);
+    uint16_t command = 0;
+    dev->io->pci.read(dev->io, EFI_PCI_IO_WIDTH_UINT16, PCI_COMMAND, 1, &command);
+    printf(
+        "VGA device " HANDOFF_PCI_ADDRESS_FMT " decodes, command %#x\n",
+        HANDOFF_PCI_ADDRESS_ARGS(dev->address), command
+    );
+}
+
 // Uses the user's VBIOS if given, which needs no matching IDs, or else the
 // legacy image of the device's expansion ROM, which runs where it may: one
 // that may not only gives the emulated VGA's video BIOS its card's tables.
@@ -634,13 +646,7 @@ static bool try_device(
     if (trusted) {
         // Firmware without a driver for the card, as for a Voodoo, leaves its
         // BARs undecoded, so that its VBIOS would program nothing.
-        pci_io_enable_device(dev);
-        uint16_t command = 0;
-        dev->io->pci.read(dev->io, EFI_PCI_IO_WIDTH_UINT16, PCI_COMMAND, 1, &command);
-        printf(
-            "VGA device " HANDOFF_PCI_ADDRESS_FMT " decodes, command %#x\n",
-            HANDOFF_PCI_ADDRESS_ARGS(dev->address), command
-        );
+        vga_device_decodes(dev);
     }
 
     choice->dev = *dev;
@@ -836,6 +842,9 @@ void video_init(void) {
         if (have_dev) {
             record_vga_device(&dev);
         }
+    }
+    if (have_dev && !(found && choice.trusted)) {
+        vga_device_decodes(&dev);
     }
 
     if (user.buffer != NULL) {

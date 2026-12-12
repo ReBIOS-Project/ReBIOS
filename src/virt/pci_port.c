@@ -229,8 +229,11 @@ static void port_build(
     put(c, PCI_PREF_BASE_UPPER32, 4, (uint32_t)(pp->pref_base >> 32));
     put(c, PCI_PREF_LIMIT_UPPER32, 4, (uint32_t)(pp->pref_limit >> 32));
     put(c, PCI_CAPABILITY_LIST, 1, CAP_PCIE);
+    // The port above the display's VGA device forwards its legacy ranges, as a
+    // BIOS leaves the bridges above the VGA it starts.
     bool decode_16;
     if (vga_below(t, pp->root, &decode_16)) {
+        put(c, PCI_COMMAND, 2, PCI_COMMAND_IO | PCI_COMMAND_MEMORY);
         put(
             c, PCI_BRIDGE_CONTROL, 2,
             PCI_BRIDGE_CTL_VGA | (decode_16 ? PCI_BRIDGE_CTL_VGA_16BIT : 0)
