@@ -466,6 +466,7 @@ void csm_boot_returned(struct vcpu *v) {
             }
             free_uma_absent();
             lock_roms();
+            pci_open_legacy_io();
             csm.stage = STAGE_BOOT;
             csm_call(v, CSM_COMPAT16_BOOT, 0);
             break;
