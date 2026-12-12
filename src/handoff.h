@@ -297,6 +297,8 @@ struct handoff_config {
     uint8_t pci_high_windows;
     // Whether the guest may get the HPET (virt/hpet.c), else it never does.
     uint8_t hpet;
+    // Whether a real VGA's 400-line modes run at 60 Hz (virt/vga60.c).
+    uint8_t vga_60hz;
     // One of the HANDOFF_SAVE_LOG_* values.
     uint8_t save_log;
 };

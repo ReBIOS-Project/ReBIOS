@@ -42,6 +42,7 @@
 #include <sys/x86.h>
 #include <virt/gpt.h>
 #include <virt/io.h>
+#include <virt/vga60.h>
 #include <virt/layout.h>
 #include <virt/mmio.h>
 #include <virt/nsvm.h>
@@ -4150,6 +4151,9 @@ size_t vga_lfb_size(void) {
 static void give_real_vga(void) {
     const struct handoff_video *video = &core_handoff->video;
     if (video->vga_present) {
+        if (core_handoff->config.vga_60hz) {
+            vga60_init();
+        }
         io_pass(REAL_MONOCHROME_BASE, REAL_MONOCHROME_COUNT);
         io_pass(REAL_COLOUR_BASE, REAL_COLOUR_COUNT);
     }
