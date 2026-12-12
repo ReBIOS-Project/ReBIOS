@@ -207,6 +207,10 @@ static struct {
     // The DAC takes 8 bits per primary, as VBE's function 08h can select.
     bool dac8;
     bool palette_dirty;
+    // Whether the legacy ranges reach the VGA, its ports and its window
+    // (vga_decode()).
+    bool io_decoded;
+    bool memory_decoded;
 } vga;
 
 // The VBE modes, on video memory of their own, which the guest finds in the
@@ -1122,6 +1126,10 @@ static uint64_t window_read(struct vcpu *v, void *ctx, uint64_t offset, size_t s
     (void)ctx;
     uint64_t value = 0;
     spinlock_acquire(&vga.lock);
+    if (!vga.memory_decoded) {
+        spinlock_release(&vga.lock);
+        return size < 8 ? ((uint64_t)1 << (8 * size)) - 1 : UINT64_MAX;
+    }
     bool vbe_mode = vbe_on();
     for (size_t i = 0; i < size; i++) {
         value |= (uint64_t)window_byte_read(vbe_mode, (uint32_t)(offset + i)) << (8 * i);
@@ -1134,6 +1142,10 @@ static void window_write(struct vcpu *v, void *ctx, uint64_t offset, size_t size
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (!vga.memory_decoded) {
+        spinlock_release(&vga.lock);
+        return;
+    }
     if (!vbe_on()) {
         // Naturally aligned, the access is all within one of the windows the
         // memory map select chooses, or all outside it.
@@ -1161,6 +1173,11 @@ static void window_read_string(
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (!vga.memory_decoded) {
+        memset(data, 0xff, size * count);
+        spinlock_release(&vga.lock);
+        return;
+    }
     bool vbe_mode = vbe_on();
     if (vbe_mode || !planes_read_string((uint32_t)offset, step, size, count, data)) {
         for (size_t n = 0; n < count; n++) {
@@ -1186,6 +1203,10 @@ static void window_write_string(
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (!vga.memory_decoded) {
+        spinlock_release(&vga.lock);
+        return;
+    }
     if (!vbe_on()) {
         planes_write_string((uint32_t)offset, step, size, count, data, same);
     } else {
@@ -1439,6 +1460,10 @@ static void window_move_string(
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (!vga.memory_decoded) {
+        spinlock_release(&vga.lock);
+        return;
+    }
     bool vbe_mode = vbe_on();
     if (!vbe_mode && latch_copies(size)) {
         latches_move((uint32_t)source, (uint32_t)destination, step, count);
@@ -1483,8 +1508,12 @@ static const struct mmio_ops window_ops = {
 };
 
 // The CRT controller's registers answer at 3Bxh or 3Dxh, as the miscellaneous
-// output register selects.
+// output register selects, and no register answers while the ports do not
+// reach the VGA.
 static bool port_decoded(uint16_t port) {
+    if (!vga.io_decoded) {
+        return false;
+    }
     bool colour = (vga.misc & MISC_COLOR) != 0;
     if (port < 0x3c0) {
         return !colour;
@@ -1953,7 +1982,7 @@ static void ports_access_block(
     uint16_t port = (uint16_t)(PORT_BASE + offset);
     // A palette's bytes for the DAC's data register, as OUTS writes them, go
     // to it without the other ports' dispatch.
-    if (!in && size == 1 && port == 0x3c9) {
+    if (!in && size == 1 && port == 0x3c9 && vga.io_decoded) {
         for (size_t n = 0; n < count; n++) {
             dac_data_write(data[n]);
         }
@@ -2048,9 +2077,10 @@ static void mode_fixup(void) {
 }
 
 // The window at A0000h shows the bank the mode selects while a VBE mode is on,
-// mapped there directly, and is the VGA's while none is.
+// mapped there directly, and is the VGA's while none is, or while the window
+// does not reach the VGA.
 static void window_update(void) {
-    uint32_t bank = vbe_on() ? vbe.mode.bank : NO_BANK;
+    uint32_t bank = vga.memory_decoded && vbe_on() ? vbe.mode.bank : NO_BANK;
     if (bank == vbe.window_bank) {
         return;
     }
@@ -3982,6 +4012,24 @@ bool vga_emulated(void) {
     return vga.on;
 }
 
+void vga_decode(bool io, bool memory) {
+    if (!vga.on) {
+        return;
+    }
+    spinlock_acquire(&vga.lock);
+    bool changed = io != vga.io_decoded || memory != vga.memory_decoded;
+    vga.io_decoded = io;
+    vga.memory_decoded = memory;
+    window_update();
+    spinlock_release(&vga.lock);
+    if (changed) {
+        printf(
+            "Emulated VGA: its ports %s it, and its window %s it\n",
+            io ? "reach" : "no longer reach", memory ? "reaches" : "no longer reaches"
+        );
+    }
+}
+
 bool vga_port_emulated(uint16_t port, size_t size) {
     return vga.on && port >= PORT_BASE && (size_t)port + size <= PORT_BASE + PORT_COUNT;
 }
@@ -4236,6 +4284,8 @@ bool vga_init(void) {
 
     // The video BIOS has ports among the VGA's, which its come before.
     vgabios_init();
+    vga.io_decoded = true;
+    vga.memory_decoded = true;
     struct io_handler ports = { PORT_BASE, PORT_COUNT, ports_access, NULL, false };
     io_register(&ports);
     struct io_block_handler port_strings = { PORT_BASE, PORT_COUNT, ports_access_block, NULL };
@@ -4272,6 +4322,7 @@ bool vga_init(void) {
         scaling_names[scaling], fb->width, fb->height, (unsigned long long)fb->base, orientation,
         h->config.vga_filter == HANDOFF_VGA_FILTER_BILINEAR ? ", with bilinear filtering" : ""
     );
+    pci_virt_vga_decode();
     return true;
 }
 

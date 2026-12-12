@@ -242,9 +242,10 @@ struct vfunction {
     uint32_t host_windows[4];
     // Whether it is a bridge above the device that owns the legacy VGA
     // resources, and its VGA Enable bit as the guest has it while the VGA is
-    // emulated.
+    // emulated, or that device.
     bool vga_path;
     bool vga_enable;
+    bool vga_card;
     // Whether its MSI-X entries go back to the function once it decodes memory
     // again, after a reset took them away.
     bool msix_rearm;
@@ -808,7 +809,7 @@ static bool is_kept(struct vfunction *vf, uint32_t reg) {
 // does not start a VGA device behind a bridge without it, and Linux 7.3.8's
 // VGA arbiter gives such a device no legacy resources. The hardware's bit
 // stays as the firmware left it, as the hypervisor answers the legacy ranges
-// itself.
+// itself where the guest's bits route them (vga_decode_update()).
 static uint32_t vga_enable_bit(const struct vfunction *vf, uint32_t offset, size_t size) {
     if (vf == NULL || !vf->vga_path || !vga_emulated() || offset > PCI_BRIDGE_CONTROL
      || offset + size <= PCI_BRIDGE_CONTROL) {
@@ -2275,6 +2276,35 @@ static struct vfunction *config_write(
     return NULL;
 }
 
+// The kinds of the legacy VGA ranges' accesses, PCI_COMMAND_IO and
+// PCI_COMMAND_MEMORY, that reach the emulated VGA's device go to the emulated
+// VGA: those that each bridge above it forwards, which its command register
+// enables while its VGA Enable bit is set (PCI-to-PCI Bridge Architecture
+// Specification 1.1, 3.2.5.18), and that the device's own command register
+// enables (PCI Local Bus Specification 3.0, Table 6-1). Under virt.lock.
+static void vga_decode_update(void) {
+    const struct pci_enum_function *f = pci_enum_vga();
+    if (f == NULL || !vga_emulated()) {
+        return;
+    }
+    uint32_t reach = pci_port_vga_decodes() & pci_cfg_read(f->addr, PCI_COMMAND, 2)
+                   & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY);
+    for (const struct pci_enum_function *b = f->parent; b != NULL; b = b->parent) {
+        const struct vfunction *vf = vfunction_find(b->addr);
+        if (vf != NULL && !vf->vga_enable) {
+            reach = 0;
+        }
+        reach &= pci_cfg_read(b->addr, PCI_COMMAND, 2);
+    }
+    vga_decode((reach & PCI_COMMAND_IO) != 0, (reach & PCI_COMMAND_MEMORY) != 0);
+}
+
+void pci_virt_vga_decode(void) {
+    spinlock_acquire(&virt.lock);
+    vga_decode_update();
+    spinlock_release(&virt.lock);
+}
+
 // As config_write(), with what a reset of the function took away on the host
 // set up again around the guest's writes to its command register.
 static struct vfunction *function_write(
@@ -2307,6 +2337,11 @@ static struct vfunction *function_write(
         reset_repair(vf);
     }
     struct vfunction *wrote = config_write(vf, a, offset, size, value);
+    bool bridge_control = (offset & ~(uint32_t)3) == (PCI_BRIDGE_CONTROL & ~3);
+    if (vf != NULL && ((command && (vf->vga_card || vf->vga_path))
+                    || (bridge_control && vf->vga_path))) {
+        vga_decode_update();
+    }
     if (command) {
         for (size_t k = 0; k <= BAR_COUNT; k++) {
             if (vf->bars[k].size != 0) {
@@ -2351,6 +2386,10 @@ static struct vfunction *guest_write(
     int port = bus == 0 ? pci_port_at(device, function) : -1;
     if (port >= 0) {
         pci_port_write((size_t)port, offset, size, value);
+        uint32_t reg = offset & ~(uint32_t)3;
+        if (reg == PCI_COMMAND || reg == (PCI_BRIDGE_CONTROL & ~3)) {
+            vga_decode_update();
+        }
         return NULL;
     }
     const struct pci_plan_bus *b = &pci_plan()->buses[bus];
@@ -2604,6 +2643,10 @@ static void vfunction_init(
 
 static void vga_path_mark(void) {
     const struct pci_enum_function *f = pci_enum_vga();
+    struct vfunction *card = f != NULL ? vfunction_find(f->addr) : NULL;
+    if (card != NULL) {
+        card->vga_card = true;
+    }
     for (; f != NULL && f->parent != NULL; f = f->parent) {
         struct vfunction *vf = vfunction_find(f->parent->addr);
         if (vf != NULL) {

@@ -30,4 +30,11 @@ int pci_port_at(uint8_t device, uint8_t function);
 uint32_t pci_port_read(size_t port, uint32_t offset, size_t size);
 void pci_port_write(size_t port, uint32_t offset, size_t size, uint32_t value);
 
+// The kinds of the legacy VGA ranges' accesses, PCI_COMMAND_IO and
+// PCI_COMMAND_MEMORY, that the port above the display's VGA device forwards to
+// it, those its command register enables while its VGA Enable bit is set
+// (PCI-to-PCI Bridge Architecture Specification 1.1, 3.2.5.18), or both where
+// no port is above it.
+uint32_t pci_port_vga_decodes(void);
+
 #endif
