@@ -285,7 +285,8 @@ static void ask_vbios_space(struct vcpu *v) {
 
 // The emulated VGA's video BIOS as an option ROM. The image of the card's own
 // VBIOS, where there is one that fits in room bytes, goes at address as it is,
-// where drivers read their card's tables, and the video BIOS runs from the
+// where drivers read their card's tables (without them, AMD's Windows 7 driver
+// gave an Acer Aspire 3's Vega 3 Code 43), and the video BIOS runs from the
 // space the CSM16 gave it in its own segment (vgabios_segment()), the option
 // ROMs coming after the image, as after a VBIOS on a PC; where the CSM16 gave
 // none, the video BIOS goes after the image. It is the host's VGA device's,

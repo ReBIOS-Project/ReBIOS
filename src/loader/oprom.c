@@ -153,6 +153,8 @@ void oprom_collect(void) {
     efi_bs->free_pool(devices);
 }
 
+// A legacy ROM expects its card as no driver left it: an Intel I210's PXE ROM
+// stopped at DHCP while the card's UEFI driver still held it.
 void oprom_exit_boot_services(void) {
     if (loader_handoff->pci_rom_count != 0
      && efi_bs->hdr.revision < EFI_1_10_SYSTEM_TABLE_REVISION) {

@@ -768,9 +768,9 @@ void video_find_framebuffer(void) {
 
 // The PCI function of the graphics output in use: the one its device path
 // leads to, else, where firmware gives the output a path that leads to none,
-// the display function one of whose BARs holds its framebuffer, as Linux 7.3.8
-// finds the boot display's (drivers/video/screen_info_pci.c,
-// screen_info_pci_dev()).
+// as an Acer Aspire 3 A315-23's does, the display function one of whose BARs
+// holds its framebuffer, as Linux 7.3.8 finds the boot display's
+// (drivers/video/screen_info_pci.c, screen_info_pci_dev()).
 static bool gop_device(struct pci_io_device *dev) {
     if (gop_pci_device(gop_handle, dev)) {
         return true;

@@ -4519,7 +4519,8 @@ static uacpi_object *result_for_guest(struct method *m, uacpi_object *ret) {
 static bool node_pci_addr(uacpi_namespace_node *node, struct pci_cfg_addr *addr);
 
 // Methods that change a device's power, after which the PCI function it is may
-// have lost on the host what the guest cannot see it lose.
+// have lost on the host what the guest cannot see it lose, as an Intel LPSS
+// controller that _PS0 brings back from D3 loses its BARs.
 static const char *const power_methods[] = { "_PS0", "_PS1", "_PS2", "_RST", NULL };
 
 static void power_changed(uacpi_namespace_node *method) {
