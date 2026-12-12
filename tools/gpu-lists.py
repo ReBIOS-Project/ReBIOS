@@ -20,10 +20,11 @@
 # the lists of GPUs whose legacy Video BIOS is run or not. Integrated graphics
 # and GPUs soldered to the board go by when they came out: those from before
 # 2018 are allowed and later ones blocked, but for AMD's Vega APUs, which are
-# allowed. Cards for slots are allowed. The
-# inputs are hwdata's pci.ids, libdrm's amdgpu.ids (which tell apart by revision
-# the cards and soldered parts that share a device ID), and Linux's
-# include/drm/intel/pciids.h.
+# allowed, 2018 standing in for the rule that the Video BIOS of graphics whose
+# processors' firmware setups offer no CSM does not run. Cards for slots are
+# allowed. The inputs are hwdata's pci.ids, libdrm's amdgpu.ids (which tell
+# apart by revision the cards and soldered parts that share a device ID), and
+# Linux's include/drm/intel/pciids.h.
 import os
 import re
 import sys
