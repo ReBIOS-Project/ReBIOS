@@ -183,8 +183,9 @@ that PC (or after the image, where the legacy BIOS has no room). Software
 that runs the card's own code from there, such as `vbetool post`, which calls
 its entry point, or a VBE 3.0 driver that calls its protected-mode interface,
 runs it on the card behind the emulated VGA, which it can leave without a
-picture. While ReBIOS emulates the VGA, the OS cannot suspend to RAM (S3), as
-nothing would light the screen again after it.
+picture. While ReBIOS emulates the VGA, its screen stays dark once the OS wakes
+from suspend to RAM (S3), unless the OS's own display driver lights it again,
+as on a PC whose OS drives its display only through the video BIOS.
 
 ## Configuration
 

@@ -48,7 +48,6 @@
 #include <virt/usb.h>
 #include <virt/vacpi.h>
 #include <virt/vcpu.h>
-#include <virt/vga.h>
 #include <virt/vioapic.h>
 #include <virt/virt.h>
 #include <virt/vlapic.h>
@@ -79,13 +78,7 @@ bool sleep_offered(uint8_t state) {
         return false;
     }
     // The firmware's waking vector is the start trampoline's page.
-    if (core_handoff->ap_boot == 0) {
-        return false;
-    }
-    // Nothing lights the screen of an emulated VGA again after S3, so the
-    // guest does without S3 there: an exception to hiding nothing from the
-    // guest for want of something in ReBIOS.
-    return !vga_emulated();
+    return core_handoff->ap_boot != 0;
 }
 
 void sleep_request(uint8_t state) {
