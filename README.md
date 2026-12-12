@@ -242,9 +242,6 @@ printf '\x07\x00\x00\x00%s' "$(cat rebios.ini)" > /sys/firmware/efi/efivars/ReBI
 | `pci_high_windows` | bool | `false` | Place PCI BARs too large for the space below 4 GiB above it, as firmware setups' "Above 4G Decoding" option does. Off, those BARs stay unassigned, and the OS sees no PCI window above 4 GiB, which OSes such as Windows XP need |
 | `hpet` | bool | `false` | Give the OS the machine's HPET, as firmware setups' "HPET" option does, but for one whose timers can send their interrupts as messages, which stays hidden. Off, the OS keeps time with the other timers, which costs ReBIOS less |
 
-Hidden CPUs are left out of the MADT and the MP table, and cannot be started by
-the OS.
-
 Boolean values accept `true`/`yes`/`1` and `false`/`no`/`0` (case-insensitive).
 Comments start with `;` or `#`.
 
