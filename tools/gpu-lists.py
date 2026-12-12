@@ -84,14 +84,11 @@ AMD_SOLDERED_NAME = re.compile(r'\d[A-Z]*M( XT)?\b|\d{4}S\b')
 AMD_LATER_NAME = re.compile(
     r'Vega M\b|Radeon (Pro )?Vega (16|20)\b|Radeon (RX )?5[456]0X\b|RX 640\b')
 
-# Graphics that hypervisors emulate, whose Video BIOSes are made to be run, and
-# old or simple designs, up to the ones soldered to servers' boards.
+# Old or simple designs, up to the ones soldered to servers' boards, and,
+# as an exception to writing nothing for hardware that only virtual machines
+# have, Nephrite's standard VGA, whose Video BIOS ReBIOS is tested with.
 OTHER_ALLOWED = [
-    (0x1234, 0x1111, 0x1111, 'QEMU standard VGA'),
-    (0x1af4, 0x1050, 0x1050, 'virtio-vga'),
-    (0x1b36, 0x0100, 0x0100, 'QXL'),
-    (0x15ad, 0x0405, 0x0405, 'VMware SVGA II'),
-    (0x80ee, 0xbeef, 0xbeef, 'VirtualBox'),
+    (0x1234, 0x1111, 0x1111, 'Nephrite standard VGA'),
     (0x1013, 0x0000, 0xffff, 'Cirrus Logic'),
     (0x1023, 0x0000, 0xffff, 'Trident'),
     (0x1039, 0x0000, 0xffff, 'SiS'),
