@@ -972,6 +972,7 @@ const struct pci_plan *pci_plan_make(
         dropped[i] = 0;
     }
     bool first = true;
+    uint64_t slack = SLACK_LOW;
     struct element *roots_largest = kmalloc((roots != 0 ? roots : 1) * sizeof(struct element));
     struct container *containers;
     struct gap *gaps;
@@ -1186,7 +1187,7 @@ lay_out:;
         }
         for (size_t s = 0; s < 2; s++) {
             size_t side = s == 0 ? SIDE_MEMORY : SIDE_PREF;
-            piece_size[2 * r + s] = align_up(c->size[side], ONE_MIB) + (s == 0 ? SLACK_LOW : 0);
+            piece_size[2 * r + s] = align_up(c->size[side], ONE_MIB) + (s == 0 ? slack : 0);
             piece_align[2 * r + s] = c->align[side] > ONE_MIB ? c->align[side] : ONE_MIB;
         }
         if (fixed != NULL && r == plan.primary) {
@@ -1249,9 +1250,16 @@ lay_out:;
     if (short_root != NO_ROOT && large.function == NO_CONTAINER) {
         drop = roots_largest[short_root];
     }
-    if (short_root != NO_ROOT && drop.function != NO_CONTAINER) {
-        dropped[drop.function] |= drop_bit(drop.kind, drop.bar);
-        drop_log(&t->functions[drop.function], &drop);
+    bool yields = slack != 0 && (short_root != NO_ROOT || missed[ecam_piece]);
+    if (yields || (short_root != NO_ROOT && drop.function != NO_CONTAINER)) {
+        // The operating system's room goes before any BAR does.
+        if (yields) {
+            slack = 0;
+        } else {
+            slack = SLACK_LOW;
+            dropped[drop.function] |= drop_bit(drop.kind, drop.bar);
+            drop_log(&t->functions[drop.function], &drop);
+        }
         for (size_t i = 0; i < n + roots; i++) {
             kfree(containers[i].elements);
         }
@@ -1263,6 +1271,9 @@ lay_out:;
         kfree(missed);
         first = false;
         goto lay_out;
+    }
+    if (slack == 0) {
+        printf("PCI: the guest's BARs leave no room below 4 GiB for what its OS places there\n");
     }
     for (size_t p = 0; p < pieces; p++) {
         if (!missed[p]) {
