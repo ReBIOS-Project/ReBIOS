@@ -370,7 +370,8 @@ static const struct setting settings[] = {
     { .name = "save_log", .apply = apply_save_log },
     { .name = "save_acpi", .apply = apply_boolean, .flag = &config.save_acpi },
     { .name = "pci_high_windows", .apply = apply_boolean, .flag = &config.pci_high_windows },
-    { .name = "hpet", .apply = apply_boolean, .flag = &config.hpet }
+    { .name = "hpet", .apply = apply_boolean, .flag = &config.hpet },
+    { .name = "vga_60hz", .apply = apply_boolean, .flag = &config.vga_60hz }
 };
 
 static void apply_line(struct span line) {
@@ -616,5 +617,6 @@ void config_to_handoff(struct handoff_config *out) {
     out->legacy_usb = config.legacy_usb;
     out->pci_high_windows = config.pci_high_windows;
     out->hpet = config.hpet;
+    out->vga_60hz = config.vga_60hz;
     out->save_log = config.save_log;
 }

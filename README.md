@@ -240,6 +240,7 @@ printf '\x07\x00\x00\x00%s' "$(cat rebios.ini)" > /sys/firmware/efi/efivars/ReBI
 | `igpu_stolen_remap` | bool | `true` | Move an Intel integrated GPU's stolen memory into the OS's memory map. If the screen goes black on one once the OS starts, try `false` |
 | `legacy_usb` | bool | `true` | Legacy USB support, as a BIOS has: USB keyboards and mice work as PS/2 ones, and the BIOS boots USB disks, until the OS takes the controllers over. `false` leaves USB to the OS alone |
 | `pci_high_windows` | bool | `false` | Place PCI BARs too large for the space below 4 GiB above it, as firmware setups' "Above 4G Decoding" option does. Off, those BARs stay unassigned, and the OS sees no PCI window above 4 GiB, which OSes such as Windows XP need |
+| `vga_60hz` | bool | `false` | With a real VGA card (not the emulated one), run its 400-line modes, the text modes and mode 13h among them, with 640x480's 60 Hz timing instead of 70 Hz: 525 lines, negative syncs, and the 25 MHz clock with 8-dot characters for the 720-dot text modes. For capture devices, KVMs and monitors that show nothing at 720x400 or 640x400 70 Hz. The guest reads back the timing it set |
 | `hpet` | bool | `false` | Give the OS the machine's HPET, as firmware setups' "HPET" option does, but for one whose timers can send their interrupts as messages, which stays hidden. Off, the OS keeps time with the other timers, which costs ReBIOS less |
 
 Hidden CPUs are left out of the MADT and the MP table, and cannot be started by
