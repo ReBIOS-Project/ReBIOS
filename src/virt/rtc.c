@@ -57,10 +57,12 @@
 // none or it does not count, while the RAM, the extended bank, and the NMI
 // mask bit of the index are the guest's own, so that the guest cannot touch
 // the firmware's settings. While the guest's index selects one of the
-// machine's registers, the machine's index selects it too, and the vCPUs that
-// access the data port reach it themselves, without exits, until the index
-// moves to RAM or the AML needs the ports. Without a working RTC, an MC146818
-// is emulated.
+// machine's time, alarm, or date alarm registers, the machine's index selects
+// it too, and the vCPUs that access the data port reach it themselves, without
+// exits, until the index moves on or the AML needs the ports. The interrupts
+// are the hypervisor's, whose registers A, B, and C are the guest's own, and
+// the machine's RTC interrupts nothing, as some machines' RTCs fail to deliver
+// them. Without a working RTC, an MC146818 is emulated.
 
 // The first FADT with the CMOS RTC Not Present flag, ACPI 5.0's.
 #define FADT_REVISION_NO_CMOS_RTC 5
@@ -103,6 +105,10 @@
 #define B_UIE 0x10
 #define B_BINARY 0x04
 #define B_24_HOUR 0x02
+#define B_DSE 0x01
+// What of register B the machine's RTC gets: how it counts, and not what it
+// interrupts.
+#define B_MACHINE (B_SET | B_BINARY | B_24_HOUR | B_DSE)
 #define C_IRQF 0x80
 #define C_PF 0x40
 #define C_AF 0x20
@@ -141,6 +147,14 @@
 // Whole steps of the emulated clock's updates, as their alarms need, while
 // interrupts want them, else a leap.
 #define STEPS_MAX 4
+// The machine's seconds are watched while the guest's update or alarm
+// interrupts want them, as Linux 7.3's HPET emulation of the RTC's watches
+// them, at 64 Hz (arch/x86/kernel/hpet.c, DEFAULT_RTC_INT_FREQ), and each
+// millisecond from shortly before the next update, once one was seen; a watch
+// that has seen none for this long after starts again.
+#define WATCH_HZ 64
+#define WATCH_NEAR_US 1000
+#define WATCH_LOST_MS 50
 
 #define SECONDS_PER_DAY 86400
 #define EPOCH_WEEKDAY 4
@@ -197,6 +211,16 @@ static uint8_t date_alarm;
 static uint8_t alarms[3];
 static uint64_t periodic_tsc;
 static struct hv_timer timer;
+
+// The look at the machine's time: the seconds it last saw, or -1, and their
+// time of day, when it last looked, when the watch looks next, and, once it
+// saw an update just after a look, when the next may come at the earliest.
+static int watched_second = -1;
+static unsigned int watched_time;
+static uint64_t watched_tsc;
+static uint64_t watch_tsc;
+static uint64_t update_from_tsc;
+static bool update_known;
 
 // What rtc_sleep() read of the firmware's clock, and when.
 static unsigned int sleep_clock;
@@ -332,9 +356,6 @@ static void update_line(void) {
 }
 
 void rtc_hpet_route_changed(void) {
-    if (real) {
-        return;
-    }
     spinlock_acquire(&lock);
     if (hpet_replaces_pit()) {
         irq_isa_set(ISA_IRQ_RTC, false);
@@ -348,7 +369,9 @@ void rtc_hpet_route_changed(void) {
 // matched.
 static void advance(uint64_t now) {
     uint64_t hz = time_tsc_hz();
-    if (stopped()) {
+    if (real) {
+        // The machine's RTC keeps the time, which the watch follows.
+    } else if (stopped()) {
         second_tsc = now;
     } else if (now >= second_tsc + hz) {
         uint64_t elapsed = (now - second_tsc) / hz;
@@ -382,7 +405,7 @@ static void schedule(uint64_t now) {
         deadline = periodic_tsc + period;
     }
     if ((reg_b & (B_AIE | B_UIE)) != 0 && !stopped()) {
-        uint64_t next = second_tsc + time_tsc_hz();
+        uint64_t next = real ? watch_tsc : second_tsc + time_tsc_hz();
         if (deadline == 0 || next < deadline) {
             deadline = next;
         }
@@ -393,11 +416,117 @@ static void schedule(uint64_t now) {
     hv_timer_set(&timer, deadline);
 }
 
+// A time of day in seconds, from registers in the format register B sets.
+static unsigned int time_of_day(uint8_t second, uint8_t minute, uint8_t hour) {
+    return decode_hours(hour) % 24 * 3600 + decode(minute) % 60 * 60 + decode(second) % 60;
+}
+
+// Whether the alarm, as the guest set it in the machine's registers, matches a
+// time of day, on the machine's date: each byte equal, or with both top bits
+// set, any (MC146818); and the date alarm, any where 0 (ICH10 319973-003,
+// 13.6.2.4), and the firmware's day and month alarms.
+static bool machine_alarm_matches(const uint8_t alarm[static 3], unsigned int time) {
+    uint8_t now[] = {
+        encode(time % 60), encode(time / 60 % 60), encode_hours(time / 3600)
+    };
+    for (size_t i = 0; i < 3; i++) {
+        if ((alarm[i] & ALARM_ANY) != ALARM_ANY && alarm[i] != now[i]) {
+            return false;
+        }
+    }
+    uint8_t dates[][2] = { { day_alarm_index, REG_DAY }, { month_alarm_index, REG_MONTH } };
+    for (size_t i = 0; i < ARRAY_COUNT(dates); i++) {
+        if (dates[i][0] == 0) {
+            continue;
+        }
+        uint8_t date = cmos_read(dates[i][0]);
+        if (dates[i][0] == REG_D) {
+            date &= D_DATE_ALARM;
+        }
+        if (date != 0 && (date & ALARM_ANY) != ALARM_ANY && date != cmos_read(dates[i][1])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Brings register C's UF and AF to the machine's time, as its updates set them
+// whatever the interrupts: an update since the last look sets UF, and AF where
+// the time it left, or one of those between, matched the alarm, as the
+// emulated clock steps them. False while an update holds the time, which ends
+// within 2 ms (13.6.2.1).
+static bool catch_up(uint64_t now) {
+    uint64_t hz = time_tsc_hz();
+    if ((cmos_read(REG_A) & A_UIP) != 0) {
+        return false;
+    }
+    uint8_t second = cmos_read(REG_SECONDS);
+    unsigned int time = time_of_day(second, cmos_read(REG_MINUTES), cmos_read(REG_HOURS));
+    if (watched_second >= 0 && second != watched_second) {
+        reg_c |= C_UF;
+        uint8_t alarm[3];
+        for (size_t i = 0; i < 3; i++) {
+            alarm[i] = cmos_read((uint8_t)(REG_SECONDS_ALARM + 2 * i));
+        }
+        unsigned int elapsed = (time + SECONDS_PER_DAY - watched_time) % SECONDS_PER_DAY;
+        unsigned int first = elapsed >= 1 && elapsed <= STEPS_MAX ? 1 : elapsed;
+        for (unsigned int k = first; k <= elapsed; k++) {
+            if (machine_alarm_matches(alarm, (watched_time + k) % SECONDS_PER_DAY)) {
+                reg_c |= C_AF;
+            }
+        }
+        // The update came after the last look, which places the next one where
+        // that look was recent.
+        update_known = now - watched_tsc <= 2 * (hz / WATCH_HZ);
+        update_from_tsc = watched_tsc + hz - hz / 1000000 * WATCH_NEAR_US;
+    } else if (update_known && now >= update_from_tsc + hz / 1000 * WATCH_LOST_MS) {
+        update_known = false;
+    }
+    watched_second = second;
+    watched_time = time;
+    watched_tsc = now;
+    return true;
+}
+
+// Before a read of register C: the machine's time where an update may have
+// come since the last look.
+static void catch_up_for_c(uint64_t now) {
+    if (stopped()) {
+        return;
+    }
+    if (watched_second < 0 || !update_known || now >= update_from_tsc) {
+        catch_up(now);
+    }
+}
+
+// The watch's next look: soon while an update holds the time, else just before
+// the next update where its time is known, else at 64 Hz.
+static void watch(uint64_t now) {
+    uint64_t hz = time_tsc_hz();
+    uint64_t near = hz / 1000000 * WATCH_NEAR_US;
+    if (!catch_up(now)) {
+        watch_tsc = now + near;
+    } else if (!update_known) {
+        watch_tsc = now + hz / WATCH_HZ;
+    } else if (now < update_from_tsc) {
+        watch_tsc = update_from_tsc;
+    } else {
+        watch_tsc = now + near;
+    }
+}
+
+static bool watching(void) {
+    return real && (reg_b & (B_AIE | B_UIE)) != 0 && !stopped();
+}
+
 static void timer_fired(void *ctx) {
     (void)ctx;
     spinlock_acquire(&lock);
     uint64_t now = rdtsc();
     advance(now);
+    if (watching() && now >= watch_tsc) {
+        watch(now);
+    }
     update_line();
     schedule(now);
     spinlock_release(&lock);
@@ -551,6 +680,71 @@ static bool clock_register(uint8_t reg) {
     return reg == century || reg == day_alarm_index || reg == month_alarm_index;
 }
 
+// Of the machine's clock registers, those the guest reaches through the lent
+// port: all but A, B, and C, whose interrupt parts are the hypervisor's.
+static bool lent_register(uint8_t reg) {
+    return clock_register(reg) && reg != REG_A && reg != REG_B && reg != REG_C;
+}
+
+// Registers A, B, and C beside the machine's clock: A's update in progress and
+// divider the machine's, its rate the guest's; B the guest's, how it counts
+// the machine's too; C the hypervisor's flags.
+static uint8_t machine_read(uint8_t reg) {
+    uint64_t now = rdtsc();
+    advance(now);
+    if (reg == REG_A) {
+        return (uint8_t)((cmos_read(REG_A) & (A_UIP | A_DV_MASK)) | (reg_a & A_RS_MASK));
+    }
+    if (reg == REG_B) {
+        return reg_b;
+    }
+    catch_up_for_c(now);
+    uint8_t value = reg_c;
+    reg_c = 0;
+    update_line();
+    schedule(now);
+    return value;
+}
+
+// A stop or start of the machine's counting, or of its time's format, which
+// its seconds are watched afresh after.
+static void look_afresh(uint64_t now) {
+    watched_second = -1;
+    update_known = false;
+    watch_tsc = now;
+}
+
+static void machine_write(uint8_t reg, uint8_t value) {
+    uint64_t now = rdtsc();
+    advance(now);
+    if (reg == REG_A) {
+        uint8_t a = cmos_read(REG_A);
+        cmos_write(REG_A, (uint8_t)((a & A_RS_MASK) | (value & A_DV_MASK)));
+        if (((reg_a ^ value) & A_DV_MASK) != 0) {
+            look_afresh(now);
+        }
+        reg_a = value & (uint8_t)~A_UIP;
+        periodic_tsc = now;
+    } else if (reg == REG_B) {
+        uint8_t was = reg_b;
+        reg_b = value;
+        // Setting SET ends UIE, as on the MC146818.
+        if ((reg_b & B_SET) != 0) {
+            reg_b &= (uint8_t)~B_UIE;
+        }
+        cmos_write(REG_B, reg_b & B_MACHINE);
+        if (((was ^ reg_b) & B_MACHINE) != 0) {
+            look_afresh(now);
+        } else if ((was & (B_UIE | B_AIE)) == 0 && (reg_b & (B_UIE | B_AIE)) != 0) {
+            watch_tsc = now;
+        }
+    } else {
+        return;
+    }
+    update_line();
+    schedule(now);
+}
+
 // The RAM, or the emulated clock's registers.
 static uint8_t standard_read(uint8_t reg) {
     if (!clock_register(reg)) {
@@ -635,7 +829,7 @@ static void rtc_access(
         case OFFSET_INDEX: {
             if (!in) {
                 index = (uint8_t)*value & INDEX_MASK;
-                if (real && clock_register(index)) {
+                if (real && lent_register(index)) {
                     lend(v, cmos_lend(index));
                 } else if (real) {
                     cmos_reclaim();
@@ -647,8 +841,12 @@ static void rtc_access(
         }
         case OFFSET_TARGET: {
             byte = (uint8_t)*value;
-            if (real && clock_register(index)) {
+            if (real && lent_register(index)) {
                 lend(v, cmos_lent_io(index, in, &byte));
+            } else if (real && clock_register(index) && in) {
+                byte = machine_read(index);
+            } else if (real && clock_register(index)) {
+                machine_write(index, byte);
             } else if (in) {
                 byte = standard_read(index);
             } else {
@@ -834,6 +1032,19 @@ static void clock_start(void) {
     hv_timer_add(&timer);
 }
 
+// The interrupts beside the machine's clock: registers A and B as the
+// machine's has them but for what they interrupt, which nothing does yet, and
+// none that the machine's RTC raises.
+static void machine_start(void) {
+    reg_a = cmos_read(REG_A) & (uint8_t)~A_UIP;
+    reg_b = cmos_read(REG_B) & B_MACHINE;
+    cmos_write(REG_B, reg_b);
+    cmos_read(REG_C);
+    periodic_tsc = rdtsc();
+    timer.fired = timer_fired;
+    hv_timer_add(&timer);
+}
+
 // Both banks as an earlier start kept them, if one did, and then the PC/AT's
 // CMOS RAM as a BIOS sets it up at each start: no shutdown status, as this
 // start's memory is not the last one's, an FPU, a VGA, no floppies, the memory
@@ -900,6 +1111,13 @@ static void ram_keep(void) {
 void rtc_sleep(void) {
     ram_keep();
     if (real) {
+        // The machine's alarm asserts IRQ 8 while the guest's AIE is set,
+        // which its wake comes from (13.8.3.2, RTC_STS).
+        spinlock_acquire(&lock);
+        if ((reg_b & B_AIE) != 0) {
+            cmos_write(REG_B, (uint8_t)((reg_b & B_MACHINE) | B_AIE));
+        }
+        spinlock_release(&lock);
         return;
     }
     sleep_clock = firmware_time(&sleep_time);
@@ -909,6 +1127,15 @@ void rtc_sleep(void) {
 void rtc_wake(void) {
     ram[RAM_SHUTDOWN_STATUS] = SHUTDOWN_S3_RESUME;
     if (real) {
+        // What the machine's RTC flagged while it slept is the guest's.
+        spinlock_acquire(&lock);
+        uint64_t now = rdtsc();
+        reg_c |= cmos_read(REG_C) & (C_AF | C_UF);
+        cmos_write(REG_B, reg_b & B_MACHINE);
+        look_afresh(now);
+        update_line();
+        schedule(now);
+        spinlock_release(&lock);
         return;
     }
     int64_t woken_time = 0;
@@ -961,7 +1188,7 @@ void rtc_init(void) {
         month_alarm_index = fadt->mon_alrm;
     }
     if (real) {
-        irq_give_isa_line(ISA_IRQ_RTC);
+        machine_start();
     } else {
         // Register D keeps the date alarm (13.6.2.4).
         century = RAM_CENTURY;
