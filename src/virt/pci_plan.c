@@ -31,6 +31,7 @@
 #include <hw/pci_regs.h>
 #include <lib/heap.h>
 #include <lib/log.h>
+#include <lib/printf.h>
 #include <lib/util.h>
 #include <memory.h>
 #include <sys/cpu.h>
@@ -766,6 +767,76 @@ static const struct pci_plan_port *port_of(size_t root) {
     return NULL;
 }
 
+// An element's bit among those of its function that the guest does without:
+// one for each BAR, one for the ROM, and one for each VF BAR.
+static uint32_t drop_bit(uint8_t kind, uint8_t bar) {
+    switch (kind) {
+        case ELEMENT_ROM: {
+            return (uint32_t)1 << 6;
+        }
+        case ELEMENT_VF_BAR: {
+            return (uint32_t)1 << (8 + bar);
+        }
+        default: {
+            return (uint32_t)1 << bar;
+        }
+    }
+}
+
+static void larger_of(struct element *largest, const struct element *e) {
+    if (largest->function == NO_CONTAINER || e->size > largest->size) {
+        *largest = *e;
+    }
+}
+
+// Counts e among what the guest may do without below 4 GiB, on a root bus it
+// has and but for what keeps its host address: the largest of each root bus,
+// and the largest over PCI_PLAN_LOW_BAR_MAX of all of them.
+static void drop_consider(
+    const struct pci_enum_topology *t,
+    const struct pci_plan_fixed *fixed,
+    const struct element *e,
+    struct element *roots_largest,
+    struct element *large
+) {
+    const struct pci_enum_function *f = &t->functions[e->function];
+    size_t r = root_of(t, f);
+    if (e->side == SIDE_HIGH || r >= plan.root_count
+     || (r != plan.primary && port_of(r) == NULL)) {
+        return;
+    }
+    if (fixed != NULL) {
+        if (e->kind == ELEMENT_BAR && fixed_member(fixed, f, e->bar)) {
+            return;
+        }
+        if (f->parent != NULL && bridge_above(f->parent, fixed->function)
+         && e->side == fixed_side(f->parent, fixed)) {
+            return;
+        }
+    }
+    larger_of(&roots_largest[r], e);
+    if (e->size > PCI_PLAN_LOW_BAR_MAX) {
+        larger_of(large, e);
+    }
+}
+
+static void drop_log(const struct pci_enum_function *f, const struct element *e) {
+    char name[16] = "ROM";
+    uint64_t size = f->rom.size;
+    if (e->kind == ELEMENT_VF_BAR) {
+        snprintf(name, sizeof(name), "VF BAR%u", (unsigned int)e->bar);
+        size = pci_enum_vf_span(f, e->bar);
+    } else if (e->kind == ELEMENT_BAR) {
+        snprintf(name, sizeof(name), "BAR%u", (unsigned int)e->bar);
+        size = f->bars[e->bar].size;
+    }
+    printf(
+        "PCI " PCI_CFG_ADDR_FMT " %s: unassigned, as its 0x%llx bytes do not fit below 4 GiB with "
+        "the rest\n",
+        PCI_CFG_ADDR_ARGS(f->addr), name, (unsigned long long)size
+    );
+}
+
 const struct pci_plan *pci_plan_make(
     const struct pci_plan_range *obstacles,
     size_t count,
@@ -807,13 +878,6 @@ const struct pci_plan *pci_plan_make(
     kfree(ends);
     kfree(guest_roots);
 
-    // The bridges' containers by function index, then the root buses'.
-    struct container *containers = kmalloc(
-        (n + roots != 0 ? n + roots : 1) * sizeof(struct container)
-    );
-    for (size_t i = 0; i < n + roots; i++) {
-        containers[i] = (struct container){ .elements = NULL };
-    }
     uint32_t *parents = kmalloc((n != 0 ? n : 1) * sizeof(uint32_t));
     for (size_t i = 0; i < n; i++) {
         const struct pci_enum_function *f = &t->functions[i];
@@ -868,85 +932,6 @@ const struct pci_plan *pci_plan_make(
         }
     }
 
-    for (size_t i = 0; i < n; i++) {
-        const struct pci_enum_function *f = &t->functions[i];
-        if (parents[i] == NO_CONTAINER) {
-            continue;
-        }
-        struct container *c = &containers[parents[i]];
-        bool pref_low = pref_window_low(t, f->parent, root_of(t, f), high_windows);
-        for (size_t b = 0; b < f->bar_count && b < 6; b++) {
-            const struct pci_enum_bar *bar = &f->bars[b];
-            if ((bar->kind != PCI_ENUM_BAR_MEM32 && bar->kind != PCI_ENUM_BAR_MEM64)
-             || bar->size == 0
-             || bar->base == 0) {
-                continue;
-            }
-            bool above = bar_high(t, f, bar);
-            if (above && !high_allowed) {
-                printf(
-                    "PCI " PCI_CFG_ADDR_FMT " BAR%zu: unassigned, as its 0x%llx bytes need room "
-                    "above 4 GiB (pci_high_windows)\n",
-                    PCI_CFG_ADDR_ARGS(f->addr), b, (unsigned long long)bar->size
-                );
-                continue;
-            }
-            size_t side = SIDE_MEMORY;
-            if (above) {
-                side = SIDE_HIGH;
-            } else if (fixed_member(fixed, f, b)) {
-                side = f->parent != NULL ? fixed_side(f->parent, fixed) : SIDE_PREF;
-            } else if (bar->prefetchable && pref_low) {
-                side = SIDE_PREF;
-            }
-            size_t size = element_size(bar->size);
-            element_add(c, (struct element){ i, ELEMENT_BAR, b, side, size, size, 0 });
-        }
-        if (f->rom.kind == PCI_ENUM_BAR_MEM32 && f->rom.size != 0 && f->rom.base != 0
-         && routed(f, f->rom.base, f->rom.size)) {
-            size_t size = element_size(f->rom.size);
-            element_add(c, (struct element){ i, ELEMENT_ROM, 0, SIDE_MEMORY, size, size, 0 });
-        }
-        // Firmware gives each VF BAR the memory of all of the function's VFs,
-        // as EDK II's PciBusDxe does (InitialVFs, which is TotalVFs where
-        // there is one root), its alignment one VF's.
-        for (size_t b = 0; b < PCI_SRIOV_NUM_BARS; b++) {
-            const struct pci_enum_bar *bar = &f->vf_bars[b];
-            uint64_t span = pci_enum_vf_span(f, b);
-            if (span == 0 || bar->base == 0) {
-                continue;
-            }
-            bool above = vf_bar_high(t, f, b);
-            if (above && !high_allowed) {
-                printf(
-                    "PCI " PCI_CFG_ADDR_FMT " VF BAR%zu: unassigned, as its 0x%llx bytes need "
-                    "room above 4 GiB (pci_high_windows)\n",
-                    PCI_CFG_ADDR_ARGS(f->addr), b, (unsigned long long)span
-                );
-                continue;
-            }
-            size_t side = SIDE_MEMORY;
-            if (above) {
-                side = SIDE_HIGH;
-            } else if (bar->prefetchable && pref_low) {
-                side = SIDE_PREF;
-            }
-            element_add(
-                c, (struct element){ i, ELEMENT_VF_BAR, b, side, element_size(span), bar->size, 0 }
-            );
-        }
-    }
-    // In the memory of what the VGA's card is on: an installed Windows 7 keeps
-    // to 16 colours with the linear framebuffer in memory taken from RAM, and
-    // on a root bus's when the card is behind a bridge.
-    size_t lfb_container = lfb_size != 0 ? vga_container(t, parents) : NO_CONTAINER;
-    if (lfb_container != NO_CONTAINER) {
-        element_add(
-            &containers[lfb_container],
-            (struct element){ 0, ELEMENT_LFB, 0, SIDE_MEMORY, lfb_size, 2 * ONE_MIB, 0 }
-        );
-    }
-
     // The deepest bridges first, so that each window holds its bridges'.
     uint32_t *order = kmalloc((n != 0 ? n : 1) * sizeof(uint32_t));
     uint32_t *depths = kmalloc((n != 0 ? n : 1) * sizeof(uint32_t));
@@ -962,6 +947,124 @@ const struct pci_plan *pci_plan_make(
             order[j] = i;
         }
     }
+
+    // What the room below 4 GiB cannot hold with the rest: what is over
+    // PCI_PLAN_LOW_BAR_MAX first, the largest first, then the largest of the
+    // root bus whose memory does not fit, as EDK II's PciBusDxe rejects the
+    // device that takes the most of a root bridge's resources that do not fit,
+    // and tries again (edk2-stable202611,
+    // MdeModulePkg/Bus/Pci/PciBusDxe/PciLib.c,
+    // PciHostBridgeResourceAllocator()).
+    uint32_t *dropped = kmalloc((n != 0 ? n : 1) * sizeof(uint32_t));
+    for (size_t i = 0; i < n; i++) {
+        dropped[i] = 0;
+    }
+    bool first = true;
+    struct element *roots_largest = kmalloc((roots != 0 ? roots : 1) * sizeof(struct element));
+    struct container *containers;
+    struct gap *gaps;
+    uint32_t *placing;
+    uint64_t *piece_align;
+    uint64_t *piece_size;
+    bool *missed;
+lay_out:;
+    // The bridges' containers by function index, then the root buses'.
+    containers = kmalloc((n + roots != 0 ? n + roots : 1) * sizeof(struct container));
+    for (size_t i = 0; i < n + roots; i++) {
+        containers[i] = (struct container){ .elements = NULL };
+    }
+    for (size_t r = 0; r < roots; r++) {
+        roots_largest[r] = (struct element){ .function = NO_CONTAINER };
+    }
+    struct element large = { .function = NO_CONTAINER };
+    for (size_t i = 0; i < n; i++) {
+        const struct pci_enum_function *f = &t->functions[i];
+        if (parents[i] == NO_CONTAINER) {
+            continue;
+        }
+        struct container *c = &containers[parents[i]];
+        bool pref_low = pref_window_low(t, f->parent, root_of(t, f), high_windows);
+        for (size_t b = 0; b < f->bar_count && b < 6; b++) {
+            const struct pci_enum_bar *bar = &f->bars[b];
+            if ((bar->kind != PCI_ENUM_BAR_MEM32 && bar->kind != PCI_ENUM_BAR_MEM64)
+             || bar->size == 0
+             || bar->base == 0
+             || (dropped[i] & drop_bit(ELEMENT_BAR, b)) != 0) {
+                continue;
+            }
+            bool above = bar_high(t, f, bar);
+            if (above && !high_allowed) {
+                if (first) {
+                    printf(
+                        "PCI " PCI_CFG_ADDR_FMT " BAR%zu: unassigned, as its 0x%llx bytes need "
+                        "room above 4 GiB (pci_high_windows)\n",
+                        PCI_CFG_ADDR_ARGS(f->addr), b, (unsigned long long)bar->size
+                    );
+                }
+                continue;
+            }
+            size_t side = SIDE_MEMORY;
+            if (above) {
+                side = SIDE_HIGH;
+            } else if (fixed_member(fixed, f, b)) {
+                side = f->parent != NULL ? fixed_side(f->parent, fixed) : SIDE_PREF;
+            } else if (bar->prefetchable && pref_low) {
+                side = SIDE_PREF;
+            }
+            size_t size = element_size(bar->size);
+            struct element e = { i, ELEMENT_BAR, b, side, size, size, 0 };
+            element_add(c, e);
+            drop_consider(t, fixed, &e, roots_largest, &large);
+        }
+        if (f->rom.kind == PCI_ENUM_BAR_MEM32 && f->rom.size != 0 && f->rom.base != 0
+         && routed(f, f->rom.base, f->rom.size) && (dropped[i] & drop_bit(ELEMENT_ROM, 0)) == 0) {
+            size_t size = element_size(f->rom.size);
+            struct element e = { i, ELEMENT_ROM, 0, SIDE_MEMORY, size, size, 0 };
+            element_add(c, e);
+            drop_consider(t, fixed, &e, roots_largest, &large);
+        }
+        // Firmware gives each VF BAR the memory of all of the function's VFs,
+        // as EDK II's PciBusDxe does (InitialVFs, which is TotalVFs where
+        // there is one root), its alignment one VF's.
+        for (size_t b = 0; b < PCI_SRIOV_NUM_BARS; b++) {
+            const struct pci_enum_bar *bar = &f->vf_bars[b];
+            uint64_t span = pci_enum_vf_span(f, b);
+            if (span == 0 || bar->base == 0 || (dropped[i] & drop_bit(ELEMENT_VF_BAR, b)) != 0) {
+                continue;
+            }
+            bool above = vf_bar_high(t, f, b);
+            if (above && !high_allowed) {
+                if (first) {
+                    printf(
+                        "PCI " PCI_CFG_ADDR_FMT " VF BAR%zu: unassigned, as its 0x%llx bytes need "
+                        "room above 4 GiB (pci_high_windows)\n",
+                        PCI_CFG_ADDR_ARGS(f->addr), b, (unsigned long long)span
+                    );
+                }
+                continue;
+            }
+            size_t side = SIDE_MEMORY;
+            if (above) {
+                side = SIDE_HIGH;
+            } else if (bar->prefetchable && pref_low) {
+                side = SIDE_PREF;
+            }
+            struct element e = { i, ELEMENT_VF_BAR, b, side, element_size(span), bar->size, 0 };
+            element_add(c, e);
+            drop_consider(t, fixed, &e, roots_largest, &large);
+        }
+    }
+    // In the memory of what the VGA's card is on: an installed Windows 7 keeps
+    // to 16 colours with the linear framebuffer in memory taken from RAM, and
+    // on a root bus's when the card is behind a bridge.
+    size_t lfb_container = lfb_size != 0 ? vga_container(t, parents) : NO_CONTAINER;
+    if (lfb_container != NO_CONTAINER) {
+        element_add(
+            &containers[lfb_container],
+            (struct element){ 0, ELEMENT_LFB, 0, SIDE_MEMORY, lfb_size, 2 * ONE_MIB, 0 }
+        );
+    }
+
     for (size_t k = 0; k < bridges; k++) {
         size_t i = order[k];
         struct container *c = &containers[i];
@@ -995,7 +1098,7 @@ const struct pci_plan *pci_plan_make(
 
     // The guest's PCI hole: what the obstacles leave below the platform's
     // ranges.
-    struct gap *gaps = kmalloc((count + 2 * roots + 4) * sizeof(struct gap));
+    gaps = kmalloc((count + 2 * roots + 4) * sizeof(struct gap));
     size_t gap_count = 0;
     uint64_t cursor = ONE_MIB;
     for (size_t i = 0; i <= count; i++) {
@@ -1030,11 +1133,13 @@ const struct pci_plan *pci_plan_make(
     uint64_t high_cursor = high_floor;
     uint64_t address_limit = (uint64_t)1 << cpu_physical_address_bits();
     plan.tolud = FOUR_GIB;
+    plan.ecam = 0;
     size_t ecam_piece = 2 * (size_t)roots;
     size_t pieces = ecam_piece + 1;
-    uint32_t *placing = kmalloc(pieces * sizeof(uint32_t));
-    uint64_t *piece_align = kmalloc(pieces * sizeof(uint64_t));
-    uint64_t *piece_size = kmalloc(pieces * sizeof(uint64_t));
+    placing = kmalloc(pieces * sizeof(uint32_t));
+    piece_align = kmalloc(pieces * sizeof(uint64_t));
+    piece_size = kmalloc(pieces * sizeof(uint64_t));
+    missed = kmalloc(pieces * sizeof(bool));
     uint32_t placed = 0;
     for (size_t r = 0; r < roots; r++) {
         struct container *c = &containers[n + r];
@@ -1096,18 +1201,17 @@ const struct pci_plan *pci_plan_make(
         }
         placing[j] = p;
     }
+    size_t short_root = NO_ROOT;
+    for (size_t p = 0; p < pieces; p++) {
+        missed[p] = false;
+    }
     for (size_t k = 0; k < placed; k++) {
         uint32_t p = placing[k];
         uint64_t at;
         if (!take_top(gaps, &gap_count, piece_size[p], piece_align[p], &at)) {
-            if (p == ecam_piece) {
-                printf("PCI: no room below 4 GiB for the guest's configuration space window\n");
-            } else {
-                printf(
-                    "PCI root bus %04x:%02x: no room below 4 GiB for 0x%llx bytes of BARs\n",
-                    plan.roots[p / 2].segment, plan.roots[p / 2].bus,
-                    (unsigned long long)piece_size[p]
-                );
+            missed[p] = true;
+            if (p != ecam_piece && short_root == NO_ROOT) {
+                short_root = p / 2;
             }
             continue;
         }
@@ -1127,6 +1231,38 @@ const struct pci_plan *pci_plan_make(
             plan.roots[r].low = range;
         } else {
             plan.roots[r].pref = range;
+        }
+    }
+    struct element drop = large;
+    if (short_root != NO_ROOT && large.function == NO_CONTAINER) {
+        drop = roots_largest[short_root];
+    }
+    if (short_root != NO_ROOT && drop.function != NO_CONTAINER) {
+        dropped[drop.function] |= drop_bit(drop.kind, drop.bar);
+        drop_log(&t->functions[drop.function], &drop);
+        for (size_t i = 0; i < n + roots; i++) {
+            kfree(containers[i].elements);
+        }
+        kfree(containers);
+        kfree(gaps);
+        kfree(placing);
+        kfree(piece_align);
+        kfree(piece_size);
+        kfree(missed);
+        first = false;
+        goto lay_out;
+    }
+    for (size_t p = 0; p < pieces; p++) {
+        if (!missed[p]) {
+            continue;
+        }
+        if (p == ecam_piece) {
+            printf("PCI: no room below 4 GiB for the guest's configuration space window\n");
+        } else {
+            printf(
+                "PCI root bus %04x:%02x: no room below 4 GiB for 0x%llx bytes of BARs\n",
+                plan.roots[p / 2].segment, plan.roots[p / 2].bus, (unsigned long long)piece_size[p]
+            );
         }
     }
 
@@ -1168,10 +1304,13 @@ const struct pci_plan *pci_plan_make(
     kfree(parents);
     kfree(order);
     kfree(depths);
+    kfree(dropped);
+    kfree(roots_largest);
     kfree(gaps);
     kfree(placing);
     kfree(piece_align);
     kfree(piece_size);
+    kfree(missed);
 
     for (size_t r = 0; r < roots; r++) {
         const struct pci_plan_root *pr = &plan.roots[r];
