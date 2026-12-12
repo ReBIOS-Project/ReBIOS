@@ -2781,6 +2781,105 @@ static void vfunction_init(
     }
 }
 
+// Whether BAR i of an IDE function is one of a channel in compatibility mode,
+// whose addresses are the PC/AT's ports whatever the BAR holds.
+static bool ide_legacy_bar(const struct pci_enum_function *f, size_t i) {
+    if (f->base_class != PCI_BASE_CLASS_STORAGE || f->subclass != PCI_SUBCLASS_STORAGE_IDE) {
+        return false;
+    }
+    if (i < 2) {
+        return (f->prog_if & PCI_IDE_PRIMARY_NATIVE) == 0;
+    }
+    return i < 4 && (f->prog_if & PCI_IDE_SECONDARY_NATIVE) == 0;
+}
+
+static const char *space_name(uint32_t space) {
+    switch (space) {
+        case PCI_COMMAND_IO: {
+            return "I/O";
+        }
+        case PCI_COMMAND_MEMORY: {
+            return "memory";
+        }
+        default: {
+            return "I/O and memory";
+        }
+    }
+}
+
+// Turns the function's I/O and memory decoding on where it has addresses of
+// that kind, as a BIOS's PCI setup does (SeaBIOS 1.17.0, src/fw/pciinit.c,
+// pci_bios_init_device()), and off where one of its BARs of that kind has none
+// for the guest, as Linux 7.3.8 enables no function with a BAR unassigned
+// (drivers/pci/setup-res.c, pci_enable_resources()). A bridge has addresses
+// where a window of its is open, and an IDE channel in compatibility mode has
+// the PC/AT's, as Linux 7.3.8 gives it them (drivers/pci/probe.c,
+// pci_setup_device()). What the guest has no bus for is none of its BIOS's to
+// set up.
+static void decoding_init(const struct vfunction *vf) {
+    const struct pci_enum_function *f = vf->f;
+    if ((f->header_type != PCI_HEADER_TYPE_NORMAL && f->header_type != PCI_HEADER_TYPE_BRIDGE)
+     || pci_plan_guest_bus(f->addr.segment, f->addr.bus) < 0) {
+        return;
+    }
+    uint32_t has = 0;
+    uint32_t lacks = 0;
+    size_t lacking[] = { 0, 0 };
+    for (size_t i = 0; i < f->bar_count && i < BAR_COUNT; i++) {
+        const struct pci_enum_bar *bar = &f->bars[i];
+        uint32_t space = PCI_COMMAND_MEMORY;
+        bool assigned = vf->bars[i].guest != 0 && vf->bars[i].host != 0;
+        if (ide_legacy_bar(f, i)) {
+            space = PCI_COMMAND_IO;
+            assigned = true;
+        } else if (bar->size == 0 || bar->kind == PCI_ENUM_BAR_NONE) {
+            continue;
+        } else if (bar->kind == PCI_ENUM_BAR_IO) {
+            space = PCI_COMMAND_IO;
+            assigned = bar->base != 0;
+        }
+        if (assigned) {
+            has |= space;
+        } else if ((lacks & space) == 0) {
+            lacks |= space;
+            lacking[space == PCI_COMMAND_IO ? 0 : 1] = i;
+        }
+    }
+    if (f->header_type == PCI_HEADER_TYPE_BRIDGE) {
+        if (f->io_limit >= f->io_base) {
+            has |= PCI_COMMAND_IO;
+        }
+        if (vf->mem_limit >= vf->mem_base || vf->pref_limit >= vf->pref_base) {
+            has |= PCI_COMMAND_MEMORY;
+        }
+    }
+
+    uint32_t command = pci_cfg_read(f->addr, PCI_COMMAND, 2);
+    uint32_t on = has & ~lacks & ~command;
+    uint32_t off = lacks & command;
+    if (on == 0 && off == 0) {
+        return;
+    }
+    uint32_t now = (command | on) & ~off;
+    pci_cfg_write(f->addr, PCI_COMMAND, 2, now);
+    if (on != 0) {
+        printf(
+            "PCI " PCI_CFG_ADDR_FMT ": decoding %s, as a BIOS sets it up (command %#x)\n",
+            PCI_CFG_ADDR_ARGS(f->addr), space_name(on), now
+        );
+    }
+    for (size_t k = 0; k < 2; k++) {
+        uint32_t space = k == 0 ? PCI_COMMAND_IO : PCI_COMMAND_MEMORY;
+        if ((off & space) != 0) {
+            printf(
+                "PCI " PCI_CFG_ADDR_FMT ": not decoding %s, as its BAR%zu has no address for the "
+                "guest (command %#x)\n",
+                PCI_CFG_ADDR_ARGS(f->addr), space_name(space), lacking[k], now
+            );
+        }
+    }
+}
+
 static void vga_path_mark(void) {
     const struct pci_enum_function *f = pci_enum_vga();
     for (; f != NULL && f->parent != NULL; f = f->parent) {
@@ -2846,6 +2945,7 @@ void pci_virt_init(void) {
     for (size_t i = 0; i < virt.count; i++) {
         vfunction_init(&virt.functions[i], &t->functions[i], &plan->functions[i]);
         if (!virt.functions[i].hidden) {
+            decoding_init(&virt.functions[i]);
             legacy_io_update(&virt.functions[i]);
         }
     }

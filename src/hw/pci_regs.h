@@ -148,6 +148,11 @@
 #define PCI_VENDOR_ID_NVIDIA 0x10de
 #define PCI_VENDOR_ID_INTEL 0x8086
 
+// An IDE function's Programming Interface bits that put its channels in native
+// mode, clear in compatibility mode (ICH10 datasheet 319973-003, 14.1.6).
+#define PCI_IDE_PRIMARY_NATIVE 0x01
+#define PCI_IDE_SECONDARY_NATIVE 0x04
+
 // The buses of a segment, which bus numbers' eight bits give.
 #define PCI_BUSES 256
 

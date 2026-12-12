@@ -71,8 +71,6 @@ static const struct {
 
 // An IDE controller's channels in compatibility mode, at the PC/AT's ports and
 // on its IRQs (ICH10 datasheet 319973-003, 14.1.6).
-#define IDE_PRIMARY_NATIVE 0x01
-#define IDE_SECONDARY_NATIVE 0x04
 #define IDE_PRIMARY_BASE 0x1f0
 #define IDE_PRIMARY_CONTROL 0x3f6
 #define IDE_PRIMARY_IRQ 14
@@ -476,13 +474,13 @@ static void give_ide_channels(void) {
         if (f->base_class != PCI_BASE_CLASS_STORAGE || f->subclass != PCI_SUBCLASS_STORAGE_IDE) {
             continue;
         }
-        if ((f->prog_if & IDE_PRIMARY_NATIVE) == 0) {
+        if ((f->prog_if & PCI_IDE_PRIMARY_NATIVE) == 0) {
             decode_ide_channel(f, IDE_PRIMARY_TIMING);
             io_pass(IDE_PRIMARY_BASE, IDE_CHANNEL_PORTS);
             io_pass(IDE_PRIMARY_CONTROL, 1);
             irq_give_isa_line(IDE_PRIMARY_IRQ);
         }
-        if ((f->prog_if & IDE_SECONDARY_NATIVE) == 0) {
+        if ((f->prog_if & PCI_IDE_SECONDARY_NATIVE) == 0) {
             decode_ide_channel(f, IDE_SECONDARY_TIMING);
             io_pass(IDE_SECONDARY_BASE, IDE_CHANNEL_PORTS);
             io_pass(IDE_SECONDARY_CONTROL, 1);
