@@ -120,8 +120,9 @@ static bool goes_before(const struct element *a, const struct element *b) {
     return a->size > b->size;
 }
 
-// The container's elements of one side, largest alignment first, one after the
-// other: none then needs padding but for the alignment of what follows.
+// The container's elements of one side, largest alignment first, each at the
+// lowest offset that those before it leave free, so that the smaller ones fill
+// what the alignment of the larger ones leaves between them.
 static void pack(struct container *c, size_t side) {
     for (size_t i = 1; i < c->count; i++) {
         struct element e = c->elements[i];
@@ -132,21 +133,32 @@ static void pack(struct container *c, size_t side) {
         }
         c->elements[j] = e;
     }
-    size_t offset = 0;
+    size_t size = 0;
     uint64_t max_align = 0;
     for (size_t i = 0; i < c->count; i++) {
         struct element *e = &c->elements[i];
         if (e->side != side) {
             continue;
         }
-        offset = align_up(offset, e->align);
+        size_t offset = 0;
+        for (size_t j = 0; j < i; ) {
+            const struct element *o = &c->elements[j];
+            if (o->side == side && o->offset < offset + e->size && offset < o->offset + o->size) {
+                offset = align_up(o->offset + o->size, e->align);
+                j = 0;
+            } else {
+                j++;
+            }
+        }
         e->offset = offset;
-        offset += e->size;
+        if (offset + e->size > size) {
+            size = offset + e->size;
+        }
         if (e->align > max_align) {
             max_align = e->align;
         }
     }
-    c->size[side] = offset;
+    c->size[side] = size;
     c->align[side] = max_align;
 }
 
