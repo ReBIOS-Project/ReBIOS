@@ -39,9 +39,6 @@ const char *log_init(
 // What the log shows goes to this console from now on, rather than the
 // firmware's, as it lasts beyond ExitBootServices().
 void log_set_screen(struct flanterm_context *screen);
-// The screen's framebuffer is at a new address from now on, its memory moved
-// there.
-void log_move_screen(void *framebuffer);
 // The guest draws on the screen from now on: only panics still reach it.
 void log_hand_over_screen(void);
 // Until then, where the log is on the screen: it is drawn there again, over

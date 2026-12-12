@@ -186,98 +186,6 @@ static void window_add(
     element_add(parent, child);
 }
 
-// Whether b is a bridge between f and its root bus.
-static bool bridge_above(const struct pci_enum_function *b, const struct pci_enum_function *f) {
-    for (const struct pci_enum_function *p = f->parent; p != NULL; p = p->parent) {
-        if (p == b) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// A bridge's window on a side, false where it is closed.
-static bool side_window(
-    const struct pci_enum_function *b,
-    size_t side,
-    uint64_t *base,
-    uint64_t *last
-) {
-    *base = side == SIDE_PREF ? b->pref_base : b->mem_base;
-    *last = side == SIDE_PREF ? b->pref_limit : b->mem_limit;
-    return *last >= *base;
-}
-
-// The side of a bridge above what keeps its host addresses whose window holds
-// it on the host.
-static size_t fixed_side(const struct pci_enum_function *b, const struct pci_plan_fixed *fixed) {
-    const struct pci_enum_bar *bar = &fixed->function->bars[fixed->bar];
-    uint64_t base;
-    uint64_t last;
-    if (side_window(b, SIDE_PREF, &base, &last) && bar->base >= base
-     && bar->base + bar->size - 1 <= last) {
-        return SIDE_PREF;
-    }
-    return SIDE_MEMORY;
-}
-
-// Whether the BAR of f at b keeps its host address with fixed's.
-static bool fixed_member(
-    const struct pci_plan_fixed *fixed,
-    const struct pci_enum_function *f,
-    size_t b
-) {
-    if (fixed == NULL || f != fixed->function) {
-        return false;
-    }
-    const struct pci_enum_bar *bar = &f->bars[b];
-    if (f->parent == NULL) {
-        return b == fixed->bar || bar->prefetchable;
-    }
-    uint64_t base;
-    uint64_t last;
-    bool open = side_window(f->parent, fixed_side(f->parent, fixed), &base, &last);
-    return open && bar->base >= base && bar->base + bar->size - 1 <= last;
-}
-
-// A container's side as the host has it from base, size bytes, for what keeps
-// its host addresses.
-static void host_layout(
-    const struct pci_enum_topology *t,
-    struct container *c,
-    size_t side,
-    uintptr_t base,
-    size_t size
-) {
-    for (size_t i = 0; i < c->count; i++) {
-        struct element *e = &c->elements[i];
-        const struct pci_enum_function *f = &t->functions[e->function];
-        if (e->side != side) {
-            continue;
-        }
-        uintptr_t host = 0;
-        if (e->kind == ELEMENT_BAR) {
-            host = page_down(f->bars[e->bar].base);
-        } else if (e->kind == ELEMENT_VF_BAR) {
-            host = f->vf_bars[e->bar].base;
-        } else if (e->kind == ELEMENT_PREF_WINDOW) {
-            host = f->pref_base;
-        } else if (e->kind == ELEMENT_LOW_WINDOW) {
-            host = f->mem_base;
-        }
-        if (host < base || host - base + e->size > size) {
-            printf(
-                "PCI " PCI_CFG_ADDR_FMT ": memory outside the window kept at its host addresses "
-                "at 0x%llx\n",
-                PCI_CFG_ADDR_ARGS(f->addr), (unsigned long long)base
-            );
-            continue;
-        }
-        e->offset = host - base;
-    }
-    c->size[side] = size;
-}
-
 static bool is_bridge(const struct pci_enum_function *f) {
     return f->header_type == PCI_HEADER_TYPE_BRIDGE && f->secondary_bus > f->addr.bus;
 }
@@ -805,11 +713,10 @@ static void larger_of(struct element *largest, const struct element *e) {
 }
 
 // Counts e among what the guest may do without below 4 GiB, on a root bus it
-// has and but for what keeps its host address: the largest of each root bus,
-// and the largest over PCI_PLAN_LOW_BAR_MAX of all of them.
+// has: the largest of each root bus, and the largest over PCI_PLAN_LOW_BAR_MAX
+// of all of them.
 static void drop_consider(
     const struct pci_enum_topology *t,
-    const struct pci_plan_fixed *fixed,
     const struct element *e,
     struct element *roots_largest,
     struct element *large
@@ -819,15 +726,6 @@ static void drop_consider(
     if (e->side == SIDE_HIGH || r >= plan.root_count
      || (r != plan.primary && port_of(r) == NULL)) {
         return;
-    }
-    if (fixed != NULL) {
-        if (e->kind == ELEMENT_BAR && fixed_member(fixed, f, e->bar)) {
-            return;
-        }
-        if (f->parent != NULL && bridge_above(f->parent, fixed->function)
-         && e->side == fixed_side(f->parent, fixed)) {
-            return;
-        }
     }
     larger_of(&roots_largest[r], e);
     if (e->size > PCI_PLAN_LOW_BAR_MAX) {
@@ -856,8 +754,7 @@ const struct pci_plan *pci_plan_make(
     const struct pci_plan_range *obstacles,
     size_t count,
     size_t lfb_size,
-    uint64_t high_floor,
-    const struct pci_plan_fixed *fixed
+    uint64_t high_floor
 ) {
     const struct pci_enum_topology *t = pci_enum_topology();
     size_t n = t->function_count;
@@ -901,25 +798,6 @@ const struct pci_plan *pci_plan_make(
             parents[i] = (uint32_t)(f->parent - t->functions);
         } else {
             parents[i] = r != NO_ROOT ? n + r : NO_CONTAINER;
-        }
-    }
-
-    // What keeps its host addresses, on the guest's bus 0 only: the function
-    // on the root bus it is on or behind.
-    size_t fixed_top = NO_CONTAINER;
-    if (fixed != NULL) {
-        const struct pci_enum_function *top = fixed->function;
-        while (top->parent != NULL) {
-            top = top->parent;
-        }
-        if (root_of(t, top) == plan.primary) {
-            fixed_top = (size_t)(top - t->functions);
-        } else {
-            printf(
-                "PCI " PCI_CFG_ADDR_FMT ": cannot keep its host addresses off the guest's bus 0\n",
-                PCI_CFG_ADDR_ARGS(fixed->function->addr)
-            );
-            fixed = NULL;
         }
     }
 
@@ -1022,22 +900,20 @@ lay_out:;
             size_t side = SIDE_MEMORY;
             if (above) {
                 side = SIDE_HIGH;
-            } else if (fixed_member(fixed, f, b)) {
-                side = f->parent != NULL ? fixed_side(f->parent, fixed) : SIDE_PREF;
             } else if (bar->prefetchable && pref_low) {
                 side = SIDE_PREF;
             }
             size_t size = element_size(bar->size);
             struct element e = { i, ELEMENT_BAR, b, side, size, size, 0 };
             element_add(c, e);
-            drop_consider(t, fixed, &e, roots_largest, &large);
+            drop_consider(t, &e, roots_largest, &large);
         }
         if (f->rom.kind == PCI_ENUM_BAR_MEM32 && f->rom.size != 0 && f->rom.base != 0
          && routed(f, f->rom.base, f->rom.size) && (dropped[i] & drop_bit(ELEMENT_ROM, 0)) == 0) {
             size_t size = element_size(f->rom.size);
             struct element e = { i, ELEMENT_ROM, 0, SIDE_MEMORY, size, size, 0 };
             element_add(c, e);
-            drop_consider(t, fixed, &e, roots_largest, &large);
+            drop_consider(t, &e, roots_largest, &large);
         }
         // Firmware gives each VF BAR the memory of all of the function's VFs,
         // as EDK II's PciBusDxe does (InitialVFs, which is TotalVFs where
@@ -1067,7 +943,7 @@ lay_out:;
             }
             struct element e = { i, ELEMENT_VF_BAR, b, side, element_size(span), bar->size, 0 };
             element_add(c, e);
-            drop_consider(t, fixed, &e, roots_largest, &large);
+            drop_consider(t, &e, roots_largest, &large);
         }
     }
     // In the memory of what the VGA's card is on: an installed Windows 7 keeps
@@ -1089,34 +965,19 @@ lay_out:;
         pack(c, SIDE_HIGH);
         const struct pci_enum_function *b = &t->functions[i];
         struct container *parent = &containers[parents[i]];
-        // A root bus has a region below 4 GiB, a port two windows, and the
-        // guest's bus 0 a second one for what keeps its host addresses.
+        // A root bus has one region below 4 GiB, and a port two windows.
         bool on_primary = b->parent == NULL && root_of(t, b) == plan.primary;
-        size_t low_to = SIDE_MEMORY;
         size_t pref_to = on_primary ? SIDE_MEMORY : SIDE_PREF;
-        if (fixed != NULL && bridge_above(b, fixed->function)) {
-            size_t side = fixed_side(b, fixed);
-            uint64_t base;
-            uint64_t last;
-            side_window(b, side, &base, &last);
-            host_layout(t, c, side, base, last - base + 1);
-            size_t to = i == fixed_top ? SIDE_PREF : fixed_side(b->parent, fixed);
-            if (side == SIDE_MEMORY) {
-                low_to = to;
-            } else {
-                pref_to = to;
-            }
-        }
-        window_add(parent, c, i, ELEMENT_LOW_WINDOW, SIDE_MEMORY, low_to);
+        window_add(parent, c, i, ELEMENT_LOW_WINDOW, SIDE_MEMORY, SIDE_MEMORY);
         window_add(parent, c, i, ELEMENT_PREF_WINDOW, SIDE_PREF, pref_to);
         window_add(parent, c, i, ELEMENT_HIGH_WINDOW, SIDE_HIGH, SIDE_HIGH);
     }
 
-    // The guest's PCI hole: what the obstacles leave between its floor, or
-    // what keeps its host addresses below that, and the platform's ranges.
+    // The guest's PCI hole: what the obstacles leave between its floor and the
+    // platform's ranges.
     gaps = kmalloc((count + 2 * roots + 4) * sizeof(struct gap));
     size_t gap_count = 0;
-    uint64_t cursor = fixed != NULL && fixed->base < HOLE_FLOOR ? fixed->base : HOLE_FLOOR;
+    uint64_t cursor = HOLE_FLOOR;
     for (size_t i = 0; i <= count; i++) {
         uintptr_t end = i < count ? obstacles[i].base : PLATFORM_BASE;
         if (end > PLATFORM_BASE) {
@@ -1192,13 +1053,6 @@ lay_out:;
             size_t side = s == 0 ? SIDE_MEMORY : SIDE_PREF;
             piece_size[2 * r + s] = align_up(c->size[side], ONE_MIB) + (s == 0 ? slack : 0);
             piece_align[2 * r + s] = c->align[side] > ONE_MIB ? c->align[side] : ONE_MIB;
-        }
-        if (fixed != NULL && r == plan.primary) {
-            host_layout(t, c, SIDE_PREF, fixed->base, fixed->end - fixed->base);
-            c->base[SIDE_PREF] = fixed->base;
-            c->placed[SIDE_PREF] = true;
-            plan.roots[r].pref = (struct pci_plan_range){ fixed->base, fixed->end };
-            piece_size[2 * r + 1] = 0;
         }
     }
     piece_size[ecam_piece] = ecam_present ? ecam_size : 0;
@@ -1296,9 +1150,6 @@ lay_out:;
         if (obstacles[i].base >= TOP_AREA && obstacles[i].base < plan.tolud) {
             plan.tolud = obstacles[i].base;
         }
-    }
-    if (fixed != NULL && fixed->base < plan.tolud) {
-        plan.tolud = fixed->base;
     }
     if (plan.tolud > TOP_AREA && plan.ecam == 0 && placed == 0) {
         plan.tolud = TOP_AREA;
