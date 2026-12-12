@@ -100,7 +100,7 @@ clone_repo_commit \
 clone_repo_commit \
     https://github.com/ReBIOS-Project/seabios.git \
     seabios \
-    80e20418852a677c4894922cf70fb700634e89f5
+    0ad3b1a2dfd507d414a24d04acaf902e8613a920
 
 touch .deps-obtained
 
