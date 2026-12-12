@@ -996,12 +996,12 @@ lay_out:;
             if (above && !high_allowed) {
                 if (first) {
                     printf(
-                        "PCI " PCI_CFG_ADDR_FMT " BAR%zu: unassigned, as its 0x%llx bytes need "
-                        "room above 4 GiB (pci_high_windows)\n",
+                        "PCI " PCI_CFG_ADDR_FMT " BAR%zu: its 0x%llx bytes go below 4 GiB for "
+                        "the guest, as pci_high_windows is off\n",
                         PCI_CFG_ADDR_ARGS(f->addr), b, (unsigned long long)bar->size
                     );
                 }
-                continue;
+                above = false;
             }
             size_t side = SIDE_MEMORY;
             if (above) {
@@ -1036,12 +1036,12 @@ lay_out:;
             if (above && !high_allowed) {
                 if (first) {
                     printf(
-                        "PCI " PCI_CFG_ADDR_FMT " VF BAR%zu: unassigned, as its 0x%llx bytes need "
-                        "room above 4 GiB (pci_high_windows)\n",
+                        "PCI " PCI_CFG_ADDR_FMT " VF BAR%zu: its 0x%llx bytes go below 4 GiB for "
+                        "the guest, as pci_high_windows is off\n",
                         PCI_CFG_ADDR_ARGS(f->addr), b, (unsigned long long)span
                     );
                 }
-                continue;
+                above = false;
             }
             size_t side = SIDE_MEMORY;
             if (above) {
