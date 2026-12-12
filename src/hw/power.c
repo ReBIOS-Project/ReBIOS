@@ -56,15 +56,32 @@ static void keep(void) {
     }
 }
 
+// Asks the reset control register at CF9h, where the configuration ports
+// beside it answer, as Linux 7.3.8 does.
+static void chipset_reset(uint8_t code) {
+    if (!pci_cfg_ports_answer()) {
+        return;
+    }
+    uint8_t other = (uint8_t)(inb(RST_CNT) & ~code);
+    outb(RST_CNT, (uint8_t)(other | RST_CNT_SYS_RST));
+    time_udelay(RST_CNT_SETUP_US);
+    outb(RST_CNT, (uint8_t)(other | code));
+    time_udelay(RESET_WAIT_US);
+}
+
 // ACPI's reset register, then the keyboard controller's reset line where there
-// is a controller, then the reset control register at CF9h where the
-// configuration ports beside it answer, as Linux 7.3.8 restarts. The
-// firmware's service comes after them, as a Dell Inspiron 7700's jumps to
-// address 2 by now.
+// is a controller, then the reset control register, as Linux 7.3.8 restarts.
+// The firmware's service comes after them, as a Dell Inspiron 7700's jumps to
+// address 2 by now. A warm reset asks the reset control register first, as a
+// PC's resets keep its power, which a firmware's may not: an ASRock X570 PG4's
+// ACPI register, an SMI, turned the machine off and on.
 void power_reset(bool warm) {
-    printf("Resetting the machine\n");
+    printf("Resetting the machine%s\n", warm ? "" : ", asking for its power to be cycled");
     keep();
     log_keep();
+    if (warm) {
+        chipset_reset(RST_CNT_WARM);
+    }
     if (acpi_init()) {
         uacpi_reboot();
         time_udelay(RESET_WAIT_US);
@@ -79,14 +96,7 @@ void power_reset(bool warm) {
         outb(I8042_PORT_COMMAND, I8042_COMMAND_PULSE_RESET);
         time_udelay(RESET_WAIT_US);
     }
-    if (pci_cfg_ports_answer()) {
-        uint8_t code = warm ? RST_CNT_WARM : RST_CNT_COLD;
-        uint8_t other = (uint8_t)(inb(RST_CNT) & ~code);
-        outb(RST_CNT, (uint8_t)(other | RST_CNT_SYS_RST));
-        time_udelay(RST_CNT_SETUP_US);
-        outb(RST_CNT, (uint8_t)(other | code));
-        time_udelay(RESET_WAIT_US);
-    }
+    chipset_reset(warm ? RST_CNT_WARM : RST_CNT_COLD);
     efi_runtime_reset_system(warm ? EFI_RESET_WARM : EFI_RESET_COLD);
     struct {
         uint16_t limit;

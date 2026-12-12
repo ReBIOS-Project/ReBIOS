@@ -81,7 +81,7 @@ void virt_reset(bool shown) {
         printf("Resetting in %u seconds\n", RESET_HOLD_SECONDS);
         time_udelay(RESET_HOLD_SECONDS * (uint64_t)1000000);
     }
-    power_reset(false);
+    power_reset(true);
 }
 
 // Runs load the guest's status flags with SAHF (alu.S), which 64-bit mode has

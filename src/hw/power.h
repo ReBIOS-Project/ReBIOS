@@ -31,8 +31,8 @@
 // power_off() call it once, before the log is kept.
 void power_set_keeper(void (*keep)(void));
 
-// Through the firmware's reset service when the core can call it, else ACPI,
-// else the legacy reset mechanisms.
+// A warm reset keeps the machine's power, as a PC's resets do, and a cold one
+// asks for it to be cycled.
 noreturn void power_reset(bool warm);
 
 // Through the firmware's reset service when the core can call it, else ACPI's
