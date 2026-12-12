@@ -869,10 +869,13 @@ void video_exit_boot_services(void) {
     }
 
     // What draws through the graphics output stops, through the output's own
-    // handle, a child of the device's where the driver makes one, and then the
-    // graphics driver itself, as do those of the other cards whose legacy ROMs
-    // run (oprom_exit_boot_services()): a GK208's VBIOS waits 85 s on the
-    // device as a driver left bound to it keeps it.
+    // handle, a child of the device's where the driver makes one. The graphics
+    // driver itself stays bound, as a stopped one can turn parts of the device
+    // off: an AMD Vega APU's VBIOS can then freeze, as a Ryzen 5 5625U's and a
+    // Cezanne's did. NVIDIA's VBIOS needs the driver stopped, as the other
+    // cards' legacy ROMs do (oprom_exit_boot_services()): a GK208's waits 85 s
+    // on the device as a driver left bound to it keeps it, and a GTX 1080's
+    // never finished. No other GPU has been seen to need either.
     efi_handle gop = NULL;
     efi_handle *handles = efi_glue_locate_handles(&gop_guid, &count);
     for (size_t i = 0; i < count && !driven; i++) {
@@ -901,8 +904,10 @@ void video_exit_boot_services(void) {
         return;
     }
 
-    // A stopped driver restores the attributes the device had before it
-    // started, and a VGA controller starts with its decoding off.
+    // Where the graphics output is the device's own handle, or for NVIDIA's,
+    // the driver stops, and a stopped driver restores the attributes the
+    // device had before it started, and a VGA controller starts with its
+    // decoding off.
     uint64_t attributes;
     efi_status status = dev.io->attributes(
         dev.io, EFI_PCI_IO_ATTRIBUTE_OPERATION_GET, 0, &attributes
@@ -924,7 +929,13 @@ void video_exit_boot_services(void) {
     // EDK II returns EFI_NOT_FOUND where no Stop() reported success, as where
     // the driver stopped at its children's Stop(), so a driver left holding
     // the device is what tells.
-    if (pci_io_driven(dev.handle)) {
+    if (pci_io_driven(dev.handle) && dev.vendor_id != PCI_VENDOR_ID_NVIDIA) {
+        printf(
+            "PCI " HANDOFF_PCI_ADDRESS_FMT ": its UEFI driver kept running under its VBIOS, "
+            "which only NVIDIA's is known to need stopped\n",
+            HANDOFF_PCI_ADDRESS_ARGS(dev.address)
+        );
+    } else if (pci_io_driven(dev.handle)) {
         status = efi_bs->disconnect_controller(dev.handle, NULL, NULL);
         if (pci_io_driven(dev.handle)) {
             printf(
