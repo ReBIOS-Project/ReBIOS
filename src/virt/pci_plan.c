@@ -64,6 +64,9 @@
 // A PC's I/O APIC, HPET, local APIC, and firmware flash are from here on, and
 // PCI memory below.
 #define PLATFORM_BASE ((uint64_t)0xfec00000)
+// The guest's PCI memory below 4 GiB starts no lower, which leaves it RAM
+// there.
+#define HOLE_FLOOR ((uint64_t)0xc0000000)
 // Room in each root bus's region below 4 GiB for what the guest's operating
 // system places there itself, such as the windows Linux 7.3.8 gives each
 // bridge with a hotplug slot, 2 MiB of each kind of memory apiece
@@ -1109,11 +1112,11 @@ lay_out:;
         window_add(parent, c, i, ELEMENT_HIGH_WINDOW, SIDE_HIGH, SIDE_HIGH);
     }
 
-    // The guest's PCI hole: what the obstacles leave below the platform's
-    // ranges.
+    // The guest's PCI hole: what the obstacles leave between its floor, or
+    // what keeps its host addresses below that, and the platform's ranges.
     gaps = kmalloc((count + 2 * roots + 4) * sizeof(struct gap));
     size_t gap_count = 0;
-    uint64_t cursor = ONE_MIB;
+    uint64_t cursor = fixed != NULL && fixed->base < HOLE_FLOOR ? fixed->base : HOLE_FLOOR;
     for (size_t i = 0; i <= count; i++) {
         uintptr_t end = i < count ? obstacles[i].base : PLATFORM_BASE;
         if (end > PLATFORM_BASE) {

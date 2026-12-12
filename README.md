@@ -240,7 +240,7 @@ printf '\x07\x00\x00\x00%s' "$(cat rebios.ini)" > /sys/firmware/efi/efivars/ReBI
 | `cpuid_limit` | bool | `false` | Report no CPUID basic leaf past 2, as firmware setups' "Limit CPUID Maxval" option does, for OSes that fail without it, such as Windows NT 4.0 |
 | `igpu_stolen_remap` | bool | `true` | Move an Intel integrated GPU's stolen memory into the OS's memory map. If the screen goes black on one once the OS starts, try `false` |
 | `legacy_usb` | bool | `true` | Legacy USB support, as a BIOS has: USB keyboards and mice work as PS/2 ones, and the BIOS boots USB disks, until the OS takes the controllers over. `false` leaves USB to the OS alone |
-| `pci_high_windows` | bool | `false` | Place 64-bit PCI BARs larger than 256 MiB above 4 GiB, as firmware setups' "Above 4G Decoding" option does. Off, they go below 4 GiB where they fit, taking the room from the RAM there, a device whose BAR fits nowhere stops decoding, and the OS sees no PCI window above 4 GiB, which OSes such as Windows XP need |
+| `pci_high_windows` | bool | `false` | Place 64-bit PCI BARs larger than 256 MiB above 4 GiB, as firmware setups' "Above 4G Decoding" option does. Off, the OS finds them between 3 and 4 GiB where they fit, a device whose BAR fits nowhere stops decoding, and the OS sees no PCI window above 4 GiB, which OSes such as Windows XP need |
 | `hpet` | bool | `false` | Give the OS the machine's HPET, as firmware setups' "HPET" option does, but for one whose timers can send their interrupts as messages, which stays hidden. Off, the OS keeps time with the other timers, which costs ReBIOS less |
 
 Boolean values accept `true`/`yes`/`1` and `false`/`no`/`0` (case-insensitive).
