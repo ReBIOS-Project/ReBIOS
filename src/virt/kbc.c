@@ -1069,7 +1069,10 @@ static void data_write(uint8_t value) {
             break;
         }
         case EXPECT_AUX: {
-            // Sending data reenables the interface, as in QEMU 11.1.2's 8042.
+            // A byte for the mouse turns its interface back on, as IBM's PS/2
+            // 8042 does before it sends one (its ROM 72X8455 at 0280h-0285h,
+            // in A. Tarpai's commented disassembly, 8042_PS2_INTERN.TEXT,
+            // 2018).
             ram[0] &= (uint8_t)~I8042_CCB_AUX_DISABLED;
             aux_command(value);
             if (real_aux) {
@@ -1080,6 +1083,8 @@ static void data_write(uint8_t value) {
             break;
         }
         default: {
+            // A byte for the keyboard turns its interface back on alike (the
+            // same ROM at 0204h-0209h).
             ram[0] &= (uint8_t)~I8042_CCB_KBD_DISABLED;
             kbd_command(value);
             if (real_keyboard) {
