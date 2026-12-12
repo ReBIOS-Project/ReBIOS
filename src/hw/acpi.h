@@ -100,6 +100,13 @@ void acpi_sleep_thaw(void);
 // as present or functioning by its _STA.
 bool acpi_has_device(const char *const *ids);
 
+// Whether the firmware shows a device with one of the IDs, a NULL-ended list,
+// and the ports of the first count I/O resources of each such device into
+// ports, where a resource is a single port, a later device's over an earlier
+// one's, as Linux 7.3.8's i8042 PNP probes take them; where none gives one, an
+// element keeps what it held.
+bool acpi_device_ports(const char *const *ids, uint16_t *ports, size_t count);
+
 // Whether a device the firmware shows has the I/O port among its current
 // resources.
 bool acpi_claims_port(uint16_t port);

@@ -131,6 +131,14 @@ static const struct no_restore_quirk no_restore_quirks[] = {
     { "", "X170KM-G", "" }
 };
 
+// The controller's data and command ports: the first and second ports its
+// keyboard's device, or else its mouse's, gives in the namespace, as Linux
+// 7.3.8's i8042_pnp_init() takes them, but for one missing, or in the PC's
+// port's block of 16 but not that port, which Linux takes for the firmware's
+// mistake. Without such a device, the PC's ports.
+static uint16_t data_port = I8042_PORT_DATA;
+static uint16_t command_port = I8042_PORT_COMMAND;
+
 static bool present;
 static bool keyboard;
 static bool aux_device;
@@ -144,7 +152,7 @@ static bool send_prefixed;
 
 static bool wait_input_empty(void) {
     for (size_t i = 0; i < CONTROLLER_TIMEOUT_US / POLL_US; i++) {
-        if ((inb(I8042_PORT_COMMAND) & I8042_STATUS_INPUT_FULL) == 0) {
+        if ((inb(command_port) & I8042_STATUS_INPUT_FULL) == 0) {
             return true;
         }
         time_udelay(POLL_US);
@@ -154,8 +162,8 @@ static bool wait_input_empty(void) {
 
 static bool wait_output(uint8_t *byte, uint64_t timeout_us) {
     for (size_t i = 0; i < timeout_us / POLL_US; i++) {
-        if ((inb(I8042_PORT_COMMAND) & I8042_STATUS_OUTPUT_FULL) != 0) {
-            *byte = inb(I8042_PORT_DATA);
+        if ((inb(command_port) & I8042_STATUS_OUTPUT_FULL) != 0) {
+            *byte = inb(data_port);
             return true;
         }
         time_udelay(POLL_US);
@@ -167,9 +175,9 @@ static bool wait_output(uint8_t *byte, uint64_t timeout_us) {
 // come from the AUX port does not.
 static bool wait_output_from(bool aux, uint8_t *byte) {
     for (size_t i = 0; i < CONTROLLER_TIMEOUT_US / POLL_US; i++) {
-        uint8_t status = inb(I8042_PORT_COMMAND);
+        uint8_t status = inb(command_port);
         if ((status & I8042_STATUS_OUTPUT_FULL) != 0) {
-            *byte = inb(I8042_PORT_DATA);
+            *byte = inb(data_port);
             return !aux || (status & I8042_STATUS_AUX_DATA) != 0;
         }
         time_udelay(POLL_US);
@@ -181,7 +189,7 @@ static bool command(uint8_t value) {
     if (!wait_input_empty()) {
         return false;
     }
-    outb(I8042_PORT_COMMAND, value);
+    outb(command_port, value);
     return true;
 }
 
@@ -189,21 +197,21 @@ static bool write_ccb(uint8_t value) {
     if (!command(I8042_COMMAND_WRITE_CCB) || !wait_input_empty()) {
         return false;
     }
-    outb(I8042_PORT_DATA, value);
+    outb(data_port, value);
     return true;
 }
 
 // A controller that keeps reading full, or reads all ones, is not one.
 static bool flush(void) {
     for (size_t i = 0; i < BUFFER_SIZE; i++) {
-        uint8_t status = inb(I8042_PORT_COMMAND);
+        uint8_t status = inb(command_port);
         if (status == STATUS_ABSENT) {
             return false;
         }
         if ((status & I8042_STATUS_OUTPUT_FULL) == 0) {
             return true;
         }
-        inb(I8042_PORT_DATA);
+        inb(data_port);
         time_udelay(POLL_US);
     }
     return false;
@@ -216,7 +224,7 @@ static bool identify(bool aux) {
     if ((aux && !command(I8042_COMMAND_WRITE_AUX)) || !wait_input_empty()) {
         return false;
     }
-    outb(I8042_PORT_DATA, DEVICE_IDENTIFY);
+    outb(data_port, DEVICE_IDENTIFY);
     uint8_t reply;
     if (!wait_output(&reply, DEVICE_TIMEOUT_US) || reply != I8042_DEVICE_ACK) {
         return false;
@@ -263,7 +271,7 @@ static bool aux_port(void) {
     uint8_t loop = 0;
     bool looped = command(I8042_COMMAND_WRITE_AUX_BUFFER) && wait_input_empty();
     if (looped) {
-        outb(I8042_PORT_DATA, AUX_LOOP_BYTE);
+        outb(data_port, AUX_LOOP_BYTE);
         looped = wait_output_from(true, &loop) && loop == AUX_LOOP_BYTE;
     }
     if (!looped) {
@@ -318,11 +326,33 @@ static bool keyboard_assumed(bool translate) {
     return false;
 }
 
+static uint16_t port_or_pc(uint16_t port, uint16_t pc, const char *what) {
+    if (port != 0 && ((port & ~(uint16_t)0xf) != (pc & ~(uint16_t)0xf) || port == pc)) {
+        return port;
+    }
+    printf(
+        "Keyboard controller: the firmware gives it no usable %s port (%#x), so it takes %#x\n",
+        what, port, pc
+    );
+    return pc;
+}
+
+static void ports_find(void) {
+    uint16_t ports[] = { 0, 0 };
+    bool found = acpi_device_ports(i8042_keyboard_ids, ports, ARRAY_COUNT(ports));
+    found = acpi_device_ports(i8042_mouse_ids, ports, ARRAY_COUNT(ports)) || found;
+    if (found) {
+        data_port = port_or_pc(ports[0], I8042_PORT_DATA, "data");
+        command_port = port_or_pc(ports[1], I8042_PORT_COMMAND, "command");
+    }
+}
+
 void i8042_init(bool translate) {
     if (!firmware_allows()) {
         printf("No keyboard controller, as the firmware's ACPI has it\n");
         return;
     }
+    ports_find();
     if (!flush() || !command(I8042_COMMAND_KBD_DISABLE) || !command(I8042_COMMAND_AUX_DISABLE)
      || !flush() || !command(I8042_COMMAND_READ_CCB)) {
         printf("No keyboard controller\n");
@@ -355,7 +385,10 @@ void i8042_init(bool translate) {
         | (aux_device ? I8042_CCB_AUX_INTERRUPT : I8042_CCB_AUX_DISABLED) | xlate;
     write_ccb(ccb);
     printf(
-        "Keyboard controller, command byte %#x from the firmware, %s keyboard%s, %s mouse\n",
+        "Keyboard controller at ports %#x and %#x, command byte %#x from the firmware, %s "
+        "keyboard%s, %s mouse\n",
+        data_port,
+        command_port,
         firmware_ccb,
         keyboard ? "with a" : "with no",
         keyboard_assumed(translate) ? " (not asked for its ID, as on a portable machine)" : "",
@@ -399,7 +432,7 @@ void i8042_send(bool aux, uint8_t byte) {
 
 bool i8042_send_more(void) {
     while (send_count != 0) {
-        uint8_t status = inb(I8042_PORT_COMMAND);
+        uint8_t status = inb(command_port);
         if (status == STATUS_ABSENT) {
             send_count = 0;
             break;
@@ -409,11 +442,11 @@ bool i8042_send_more(void) {
         }
         const struct send *s = &sends[send_first];
         if (s->command != 0 && !send_prefixed) {
-            outb(I8042_PORT_COMMAND, s->command);
+            outb(command_port, s->command);
             send_prefixed = true;
             continue;
         }
-        outb(I8042_PORT_DATA, s->byte);
+        outb(data_port, s->byte);
         send_prefixed = false;
         send_first = (send_first + 1) % SEND_QUEUE_SIZE;
         send_count--;
@@ -425,12 +458,12 @@ bool i8042_receive(bool *aux, uint8_t *byte) {
     if (!present) {
         return false;
     }
-    uint8_t status = inb(I8042_PORT_COMMAND);
+    uint8_t status = inb(command_port);
     if ((status & I8042_STATUS_OUTPUT_FULL) == 0 || status == STATUS_ABSENT) {
         return false;
     }
     *aux = (status & I8042_STATUS_AUX_DATA) != 0;
-    *byte = inb(I8042_PORT_DATA);
+    *byte = inb(data_port);
     return true;
 }
 

@@ -828,6 +828,69 @@ bool acpi_has_device(const char *const *ids) {
     return found;
 }
 
+// A device's first I/O resources, as Linux 7.3.8's PNP layer numbers its ports
+// from the I/O and fixed I/O descriptors of its _CRS
+// (drivers/pnp/pnpacpi/rsparser.c), the ones a single port long taken.
+struct device_ports {
+    uint16_t *ports;
+    size_t count;
+    size_t index;
+    bool found;
+};
+
+static uacpi_iteration_decision port_resource(void *user, uacpi_resource *resource) {
+    struct device_ports *d = user;
+    uint32_t base;
+    uint32_t length;
+    switch (resource->type) {
+        case UACPI_RESOURCE_TYPE_IO: {
+            base = resource->io.minimum;
+            length = resource->io.length;
+            break;
+        }
+        case UACPI_RESOURCE_TYPE_FIXED_IO: {
+            base = resource->fixed_io.address;
+            length = resource->fixed_io.length;
+            break;
+        }
+        default: {
+            return UACPI_ITERATION_DECISION_CONTINUE;
+        }
+    }
+    if (length == 1) {
+        d->ports[d->index] = (uint16_t)base;
+    }
+    d->index++;
+    if (d->index == d->count) {
+        return UACPI_ITERATION_DECISION_BREAK;
+    }
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
+static uacpi_iteration_decision device_ports_found(
+    void *user,
+    uacpi_namespace_node *node,
+    uacpi_u32 depth
+) {
+    (void)depth;
+    struct device_ports *d = user;
+    d->found = true;
+    d->index = 0;
+    uacpi_for_each_device_resource(node, "_CRS", port_resource, d);
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
+bool acpi_device_ports(const char *const *ids, uint16_t *ports, size_t count) {
+    if (!init_ok || count == 0) {
+        return false;
+    }
+    struct device_ports d = { ports, count, 0, false };
+    acpi_lock();
+    uacpi_find_devices_at(uacpi_namespace_root(), ids, device_ports_found, &d);
+    acpi_unlock();
+    return d.found;
+}
+
 struct port_claim {
     uint16_t port;
     bool claimed;
