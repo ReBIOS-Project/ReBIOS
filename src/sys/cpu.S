@@ -92,7 +92,7 @@ cpu_halt_restart_end:
 .size cpu_halt, . - cpu_halt
 
 // Exception entry stubs: a dummy error code where the CPU pushes none.
-.macro exc_stub vector, has_error
+.macro EXC_STUB vector, has_error
 .balign 16
 exc_stub_\vector:
 .if \has_error == 0
@@ -102,39 +102,39 @@ exc_stub_\vector:
     jmp exception_common
 .endm
 
-    exc_stub 0, 0
-    exc_stub 1, 0
-    exc_stub 2, 0
-    exc_stub 3, 0
-    exc_stub 4, 0
-    exc_stub 5, 0
-    exc_stub 6, 0
-    exc_stub 7, 0
-    exc_stub 8, 1
-    exc_stub 9, 0
-    exc_stub 10, 1
-    exc_stub 11, 1
-    exc_stub 12, 1
-    exc_stub 13, 1
-    exc_stub 14, 1
-    exc_stub 15, 0
-    exc_stub 16, 0
-    // #AC, #CP, and #VC never happen in the host: these are interrupts.
-    exc_stub 17, 0
-    exc_stub 18, 0
-    exc_stub 19, 0
-    exc_stub 20, 0
-    exc_stub 21, 0
-    exc_stub 22, 0
-    exc_stub 23, 0
-    exc_stub 24, 0
-    exc_stub 25, 0
-    exc_stub 26, 0
-    exc_stub 27, 0
-    exc_stub 28, 0
-    exc_stub 29, 0
-    exc_stub 30, 1
-    exc_stub 31, 0
+EXC_STUB 0, 0
+EXC_STUB 1, 0
+EXC_STUB 2, 0
+EXC_STUB 3, 0
+EXC_STUB 4, 0
+EXC_STUB 5, 0
+EXC_STUB 6, 0
+EXC_STUB 7, 0
+EXC_STUB 8, 1
+EXC_STUB 9, 0
+EXC_STUB 10, 1
+EXC_STUB 11, 1
+EXC_STUB 12, 1
+EXC_STUB 13, 1
+EXC_STUB 14, 1
+EXC_STUB 15, 0
+EXC_STUB 16, 0
+// #AC, #CP, and #VC never happen in the host: these are interrupts.
+EXC_STUB 17, 0
+EXC_STUB 18, 0
+EXC_STUB 19, 0
+EXC_STUB 20, 0
+EXC_STUB 21, 0
+EXC_STUB 22, 0
+EXC_STUB 23, 0
+EXC_STUB 24, 0
+EXC_STUB 25, 0
+EXC_STUB 26, 0
+EXC_STUB 27, 0
+EXC_STUB 28, 0
+EXC_STUB 29, 0
+EXC_STUB 30, 1
+EXC_STUB 31, 0
 
 // Interrupt stubs for vectors 32 to 255, 16 bytes apart.
 .balign 16

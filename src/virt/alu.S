@@ -23,7 +23,7 @@
 // does not where it is clear, 0 + 1, then SF, ZF, AF, PF, and CF, which bits 7
 // to 0 of RFLAGS hold, through SAHF from AH (SDM 325462-093 Vol. 2B, SAHF),
 // which 64-bit mode has wherever ReBIOS runs. Uses RAX and R9.
-.macro status_in
+.macro STATUS_IN
     movl %r10d, %r9d
     shrl $11, %r9d
     andl $1, %r9d
@@ -48,7 +48,7 @@ alu_run:
     shlq $4, %rax
     addq %rax, %r11
     movq (%r8), %r10
-    status_in
+    STATUS_IN
     movq %rsi, %rax
     movq %rdx, %rcx
     callq *%r11
@@ -72,7 +72,7 @@ alu_run_double:
     shlq $4, %rax
     addq %rax, %r11
     movq (%r8), %r10
-    status_in
+    STATUS_IN
     movq %rsi, %rax
     callq *%r11
     pushfq
@@ -97,7 +97,7 @@ alu_run_wide:
     shlq $4, %rax
     addq %rax, %r11
     movq (%r8), %r10
-    status_in
+    STATUS_IN
     movq %rsi, %rax
     movq %rdx, %rcx
     movq (%rbx), %rdx
@@ -115,108 +115,108 @@ alu_run_wide:
 .size alu_run_wide, . - alu_run_wide
 
 // Each stub takes 16 bytes, as alu_run() finds them by index.
-.macro stub insn
+.macro STUB insn
 .Lstub\@:
     \insn
     retq
 .org .Lstub\@ + 16
 .endm
 
-.macro binary op
-    stub "\op\()b %dl, %al"
-    stub "\op\()w %dx, %ax"
-    stub "\op\()l %edx, %eax"
-    stub "\op\()q %rdx, %rax"
+.macro BINARY op
+STUB "\op\()b %dl, %al"
+STUB "\op\()w %dx, %ax"
+STUB "\op\()l %edx, %eax"
+STUB "\op\()q %rdx, %rax"
 .endm
 
-.macro shift op
-    stub "\op\()b %cl, %al"
-    stub "\op\()w %cl, %ax"
-    stub "\op\()l %cl, %eax"
-    stub "\op\()q %cl, %rax"
+.macro SHIFT op
+STUB "\op\()b %cl, %al"
+STUB "\op\()w %cl, %ax"
+STUB "\op\()l %cl, %eax"
+STUB "\op\()q %cl, %rax"
 .endm
 
-.macro unary op
-    stub "\op\()b %al"
-    stub "\op\()w %ax"
-    stub "\op\()l %eax"
-    stub "\op\()q %rax"
+.macro UNARY op
+STUB "\op\()b %al"
+STUB "\op\()w %ax"
+STUB "\op\()l %eax"
+STUB "\op\()q %rax"
 .endm
 
 // Bit tests have no byte form.
-.macro bittest op
-    stub "ud2"
-    stub "\op\()w %dx, %ax"
-    stub "\op\()l %edx, %eax"
-    stub "\op\()q %rdx, %rax"
+.macro BITTEST op
+STUB "ud2"
+STUB "\op\()w %dx, %ax"
+STUB "\op\()l %edx, %eax"
+STUB "\op\()q %rdx, %rax"
 .endm
 
 // Nor do two-operand IMUL and the double-precision shifts.
-.macro multiply
-    stub "ud2"
-    stub "imulw %dx, %ax"
-    stub "imull %edx, %eax"
-    stub "imulq %rdx, %rax"
+.macro MULTIPLY
+STUB "ud2"
+STUB "imulw %dx, %ax"
+STUB "imull %edx, %eax"
+STUB "imulq %rdx, %rax"
 .endm
 
-.macro double op
-    stub "ud2"
-    stub "\op\()w %cl, %dx, %ax"
-    stub "\op\()l %cl, %edx, %eax"
-    stub "\op\()q %cl, %rdx, %rax"
+.macro DOUBLE op
+STUB "ud2"
+STUB "\op\()w %cl, %dx, %ax"
+STUB "\op\()l %cl, %edx, %eax"
+STUB "\op\()q %cl, %rdx, %rax"
 .endm
 
 // In alu.h's order, four sizes each.
 .balign 16
 .type alu_stubs, %function
 alu_stubs:
-    binary add
-    binary or
-    binary adc
-    binary sbb
-    binary and
-    binary sub
-    binary xor
-    binary cmp
-    shift rol
-    shift ror
-    shift rcl
-    shift rcr
-    shift shl
-    shift shr
-    shift sal
-    shift sar
-    binary test
-    unary not
-    unary neg
-    unary inc
-    unary dec
-    bittest bt
-    bittest bts
-    bittest btr
-    bittest btc
-    multiply
+BINARY add
+BINARY or
+BINARY adc
+BINARY sbb
+BINARY and
+BINARY sub
+BINARY xor
+BINARY cmp
+SHIFT rol
+SHIFT ror
+SHIFT rcl
+SHIFT rcr
+SHIFT shl
+SHIFT shr
+SHIFT sal
+SHIFT sar
+BINARY test
+UNARY not
+UNARY neg
+UNARY inc
+UNARY dec
+BITTEST bt
+BITTEST bts
+BITTEST btr
+BITTEST btc
+MULTIPLY
 .size alu_stubs, . - alu_stubs
 
-.macro wide op
-    stub "\op\()b %cl"
-    stub "\op\()w %cx"
-    stub "\op\()l %ecx"
-    stub "\op\()q %rcx"
+.macro WIDE op
+STUB "\op\()b %cl"
+STUB "\op\()w %cx"
+STUB "\op\()l %ecx"
+STUB "\op\()q %rcx"
 .endm
 
 .balign 16
 .type alu_wide_stubs, %function
 alu_wide_stubs:
-    wide mul
-    wide imul
-    wide div
-    wide idiv
+WIDE mul
+WIDE imul
+WIDE div
+WIDE idiv
 .size alu_wide_stubs, . - alu_wide_stubs
 
 .balign 16
 .type alu_double_stubs, %function
 alu_double_stubs:
-    double shld
-    double shrd
+DOUBLE shld
+DOUBLE shrd
 .size alu_double_stubs, . - alu_double_stubs

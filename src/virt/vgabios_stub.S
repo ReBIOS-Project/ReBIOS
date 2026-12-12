@@ -45,7 +45,7 @@ vgabios_stub:
 .ascii "IBM"
 
 // The registers that the VGABIOS_STUB_FRAME_ offsets find.
-.macro save
+.macro SAVE
     pushw %es
     pushw %ds
     pushw %bp
@@ -59,7 +59,7 @@ vgabios_stub:
     cld
 .endm
 
-.macro restore
+.macro RESTORE
     popw %ax
     popw %bx
     popw %cx
@@ -72,16 +72,16 @@ vgabios_stub:
 .endm
 
 init_entry:
-    save
+    SAVE
     movw $VGABIOS_STUB_KNOCK_INIT, %ax
     callw knock
-    restore
+    RESTORE
     lretw
 
 .globl vgabios_stub_int10
 .type vgabios_stub_int10, %object
 vgabios_stub_int10:
-    save
+    SAVE
     cmpb $0x10, %ah
     jae door
     movb %ah, %bl
@@ -95,7 +95,7 @@ vgabios_stub_int10:
 door:
     callw run
 finish:
-    restore
+    RESTORE
     iretw
 
 to_door:
@@ -354,10 +354,10 @@ calls_here:
 .globl vgabios_stub_window
 .type vgabios_stub_window, %object
 vgabios_stub_window:
-    save
+    SAVE
     movw $0x4f05, (%bp)
     callw run
-    restore
+    RESTORE
     lretw
 .size vgabios_stub_window, . - vgabios_stub_window
 
