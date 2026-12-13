@@ -63,11 +63,28 @@
 #define NVIDIA_WINDOW_DATA 0xc
 #define NVIDIA_WINDOW_PORTS 16
 
-// AMD's GPUs copy theirs among their registers at 4000h from the HD 2000 on,
-// of the function that MM_CFGREGS_CNTL selects, with writes only while its
-// MM_WR_TO_CFG_EN is set (Linux 7.3.8's radeon, drivers/gpu/drm/radeon/r600.c,
-// and amdgpu, drivers/gpu/drm/amd/include/asic_reg/bif/bif_5_0_sh_mask.h).
+// AMD's GPUs copy theirs among their registers: at F00h, read-only, where the
+// I/O BAR is BAR 1, on the Rage 128 and the first Radeons (RAGE 128 PRO
+// Register Reference Guide, RRG-G04500-C rev. 1.01, COMMAND and MEM_BASE); at
+// 5000h, and that of function 1 at 5400h, on the X1600 and the X1900 (M56
+// Register Reference Guide, RRG-216M56-03oOEM, MEM_BASE_LO and
+// F1_REG_BASE_LO); and at 4000h from the HD 2000 on, of the function that
+// MM_CFGREGS_CNTL selects, with writes only while its MM_WR_TO_CFG_EN is set
+// (Linux 7.3.8's radeon, drivers/gpu/drm/radeon/r600.c, and amdgpu,
+// drivers/gpu/drm/amd/include/asic_reg/bif/bif_5_0_sh_mask.h). From Vega on
+// they are in the space that PCIE_INDEX and PCIE_DATA, and PCIE_INDEX2 and
+// PCIE_DATA2, reach, and take writes: each function's 1000h after the last
+// one's from 10140000h on, and at 10100000h that of the bridge above them
+// (amdgpu's drivers/gpu/drm/amd/amdgpu/nbio_v7_4.c and
+// drivers/gpu/drm/amd/include/asic_reg/nbio/nbio_4_3_0_offset.h).
+#define ATI_COPY_F00 0xf00
 #define ATI_COPY_4000 0x4000
+#define ATI_COPY_5000 0x5000
+#define ATI_COPY_5000_SIZE 0x400
+#define ATI_COPY_5400 0x5400
+#define ATI_COPY_PCIE 0x10140000
+#define ATI_COPY_PCIE_STEP 0x1000
+#define ATI_COPY_PCIE_BRIDGE 0x10100000
 #define ATI_MM_CFGREGS_CNTL 0x544c
 #define ATI_MM_CFG_FUNC_SEL ((uint32_t)0x7)
 #define ATI_MM_WR_TO_CFG_EN ((uint32_t)0x8)
@@ -76,8 +93,13 @@
 // MM_DATA, and the first 256 bytes are the I/O BAR's ports too.
 #define ATI_MM_INDEX 0x0
 #define ATI_MM_DATA 0x4
+#define ATI_PCIE_INDEX 0x30
+#define ATI_PCIE_DATA 0x34
+#define ATI_PCIE_INDEX2 0x38
+#define ATI_PCIE_DATA2 0x3c
+#define ATI_IO_BAR_OLD 1
 #define ATI_IO_BAR 4
-#define ATI_REGISTERS_BAR_HD2000 2
+#define ATI_REGISTERS_BAR_OLD 2
 #define ATI_REGISTERS_BAR 5
 
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
@@ -98,6 +120,11 @@
 // The VGA's CRTC index port, with its data port after it.
 #define CRTC_INDEX 0x3d4
 
+// Which of a card's address spaces something is in: its registers, or what
+// AMD's PCIE_INDEX and PCIE_DATA reach.
+#define SPACE_REGISTERS 0
+#define SPACE_PCIE 1
+
 // Whether a card has a copy where others of its vendor do.
 #define COPY_UNKNOWN 0
 #define COPY_ABSENT 1
@@ -105,6 +132,7 @@
 
 // A copy of f's configuration space on a card.
 struct copy {
+    int space;
     uint32_t start;
     uint32_t size;
     const struct pci_enum_function *f;
@@ -116,10 +144,13 @@ struct copy {
 
 // An address register, what the guest last wrote there, and its data register.
 struct window {
+    int space;
     uint32_t address_at;
     uint32_t data_at;
     uint32_t address;
 };
+
+#define CARD_WINDOWS 3
 
 struct card {
     struct card *next;
@@ -130,7 +161,7 @@ struct card {
     struct copy *copies;
     size_t copy_count;
     size_t copy_capacity;
-    struct window windows[1];
+    struct window windows[CARD_WINDOWS];
     size_t window_count;
     // Carries out an access to the VGA ports while they are the card's: false
     // for ports that tell nothing of its configuration space. NULL for none.
@@ -153,6 +184,7 @@ struct pages {
 
 // Where an access to a card's registers leads, directly or through a window.
 struct place {
+    int space;
     uint32_t at;
     const struct window *window;
 };
@@ -242,7 +274,7 @@ static bool copy_there(
 static struct copy *copy_at(const struct card *card, const struct place *p, size_t size) {
     for (size_t i = 0; i < card->copy_count; i++) {
         struct copy *c = &card->copies[i];
-        if (p->at >= c->start && p->at - c->start + size <= c->size) {
+        if (c->space == p->space && p->at >= c->start && p->at - c->start + size <= c->size) {
             return c;
         }
     }
@@ -270,14 +302,21 @@ static struct pci_cfg_addr copy_of(
 
 // Where an access within a dword of the registers leads.
 static struct place place_of(const struct card *card, uint32_t at, size_t size) {
-    for (size_t i = 0; i < card->window_count; i++) {
-        const struct window *w = &card->windows[i];
-        if (at >= w->data_at && at + size <= w->data_at + 4) {
-            // The card ignores the address's bits 1-0.
-            return (struct place){ (w->address & ~(uint32_t)3) + (at - w->data_at), w };
+    struct place p = { SPACE_REGISTERS, at, NULL };
+    // MM_DATA can reach PCIE_DATA in turn.
+    for (size_t step = 0; step < 2; step++) {
+        for (size_t i = 0; i < card->window_count && p.space == SPACE_REGISTERS; i++) {
+            const struct window *w = &card->windows[i];
+            if (p.at >= w->data_at && p.at + size <= w->data_at + 4) {
+                // The card ignores the address's bits 1-0, which a Rage 128
+                // Pro's video BIOS sets.
+                uint32_t address = w->address & ~(uint32_t)3;
+                p = (struct place){ w->space, address + (p.at - w->data_at), w };
+                break;
+            }
         }
     }
-    return (struct place){ at, NULL };
+    return p;
 }
 
 // What the guest reads within a dword of the registers, where the card gave
@@ -312,7 +351,7 @@ static bool registers_write(
     uint32_t value
 ) {
     struct place p = place_of(card, at, size);
-    for (size_t i = 0; i < card->window_count; i++) {
+    for (size_t i = 0; i < card->window_count && p.space == SPACE_REGISTERS; i++) {
         struct window *w = &card->windows[i];
         if (p.at >= w->address_at && p.at + size <= w->address_at + 4) {
             unsigned int shift = 8 * (unsigned int)(p.at - w->address_at);
@@ -413,7 +452,7 @@ static void pages_trap(struct card *card, uint32_t start, size_t size) {
 // Adds a copy, or gives false where the card tells that it has none there, so
 // that its other registers in those pages do not exit.
 static bool copy_add(struct card *card, struct copy copy) {
-    if (registers_map(card, copy.start, copy.size)) {
+    if (copy.space == SPACE_REGISTERS && registers_map(card, copy.start, copy.size)) {
         copy_there(card, 0, NULL, &copy);
         if (copy.state == COPY_ABSENT) {
             return false;
@@ -434,6 +473,12 @@ static struct card *card_add(const struct pci_enum_function *f, unsigned int bar
     card->next = cards;
     cards = card;
     return card;
+}
+
+static void window_add(struct card *card, int space, uint32_t address_at, uint32_t data_at) {
+    card->windows[card->window_count++] = (struct window){
+        .space = space, .address_at = address_at, .data_at = data_at
+    };
 }
 
 static uint32_t config_size(const struct pci_enum_function *f) {
@@ -562,20 +607,65 @@ static void ati_ports(
     }
 }
 
-static void ati_add(const struct pci_enum_function *f) {
-    bool bar_5 = is_memory(&f->bars[ATI_REGISTERS_BAR]);
-    struct card *card = card_add(f, bar_5 ? ATI_REGISTERS_BAR : ATI_REGISTERS_BAR_HD2000);
-    card->windows[card->window_count++] = (struct window){
-        .address_at = ATI_MM_INDEX, .data_at = ATI_MM_DATA
-    };
+// The X1600's, the X1900's, and later GPUs' copies.
+static void ati_copies(struct card *card) {
+    const struct pci_enum_function *f = card->f;
     struct copy copy = {
+        .start = ATI_COPY_5000, .size = ATI_COPY_5000_SIZE, .f = f, .writable = true
+    };
+    const struct pci_enum_function *second = sibling(f, 1);
+    bool at_5000 = copy_add(card, copy);
+    if (at_5000 && second != NULL) {
+        copy = (struct copy){
+            .start = ATI_COPY_5400, .size = PCI_CFG_SPACE_SIZE, .f = second, .writable = true
+        };
+        copy_add(card, copy);
+    }
+    copy = (struct copy){
         .start = ATI_COPY_4000, .size = config_size(f), .f = f, .selected = true
     };
-    if (copy_add(card, copy) && registers_map(card, ATI_MM_CFGREGS_CNTL, 4)) {
+    bool at_4000 = copy_add(card, copy);
+    if (at_4000 && registers_map(card, ATI_MM_CFGREGS_CNTL, 4)) {
         pages_trap(card, ATI_COPY_4000, copy.size);
-        pages_trap(card, 0, PAGE_SIZE);
-        pci_virt_trap_io(f->addr, ATI_IO_BAR, 0, ATI_MM_DATA + 4, ati_ports, card);
     }
+    if (at_5000) {
+        pages_trap(card, ATI_COPY_5000, PAGE_SIZE);
+    }
+
+    window_add(card, SPACE_PCIE, ATI_PCIE_INDEX, ATI_PCIE_DATA);
+    window_add(card, SPACE_PCIE, ATI_PCIE_INDEX2, ATI_PCIE_DATA2);
+    for (size_t n = 0; n < 8; n++) {
+        const struct pci_enum_function *of = sibling(f, (uint8_t)n);
+        if (of != NULL) {
+            copy = (struct copy){
+                .space = SPACE_PCIE, .start = ATI_COPY_PCIE + (uint32_t)n * ATI_COPY_PCIE_STEP,
+                .size = config_size(of), .f = of, .writable = true
+            };
+            copy_add(card, copy);
+        }
+    }
+    if (f->parent != NULL) {
+        copy = (struct copy){
+            .space = SPACE_PCIE, .start = ATI_COPY_PCIE_BRIDGE, .size = config_size(f->parent),
+            .f = f->parent, .writable = true
+        };
+        copy_add(card, copy);
+    }
+}
+
+static void ati_add(const struct pci_enum_function *f) {
+    bool old = f->bars[ATI_IO_BAR_OLD].kind == PCI_ENUM_BAR_IO;
+    bool bar_5 = is_memory(&f->bars[ATI_REGISTERS_BAR]);
+    struct card *card = card_add(f, bar_5 ? ATI_REGISTERS_BAR : ATI_REGISTERS_BAR_OLD);
+    window_add(card, SPACE_REGISTERS, ATI_MM_INDEX, ATI_MM_DATA);
+    if (old) {
+        copy_add(card, (struct copy){ .start = ATI_COPY_F00, .size = PCI_CFG_SPACE_SIZE, .f = f });
+        pci_virt_trap_io(f->addr, ATI_IO_BAR_OLD, 0, ATI_MM_DATA + 4, ati_ports, card);
+    } else {
+        ati_copies(card);
+        pci_virt_trap_io(f->addr, ATI_IO_BAR, 0, ATI_PCIE_DATA2 + 4, ati_ports, card);
+    }
+    pages_trap(card, 0, PAGE_SIZE);
 }
 
 static uint64_t rtl8168_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
