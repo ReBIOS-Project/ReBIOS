@@ -40,6 +40,10 @@ bool vga_emulated(void);
 #define VGA_ROUTE_EMULATED 1
 #define VGA_ROUTE_HOST 2
 void vga_route(int ports, int window);
+// The page of the window at A0000h that the registers of the card it reaches
+// take, or 0 for none: while the window goes to the host, its accesses go to
+// pci_quirks_window() rather than straight to the host.
+void vga_window_take(uint64_t page);
 // Whether the legacy VGA ports go to the host, the video BIOS's own among
 // them.
 bool vga_ports_on_host(void);

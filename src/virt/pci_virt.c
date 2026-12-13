@@ -289,8 +289,13 @@ static struct {
     size_t pf_count;
     // The guest-physical addresses the processor implements.
     uint64_t address_limit;
-    // The device whose own VGA the legacy ports reach, or NULL.
+    // The devices whose own VGA the legacy ports and the window at A0000h
+    // reach, or NULL, and what runs when either changes.
     _Atomic(const struct pci_enum_function *) vga_ports;
+    _Atomic(const struct pci_enum_function *) vga_window;
+    void (*vga_changed)(void);
+    // Whether either changed since vga_changed() last ran.
+    _Atomic(bool) vga_change;
 } virt;
 
 // A guest page where BARs smaller than a page share it, or sit at another
@@ -2354,21 +2359,51 @@ static bool same_root_bus(const struct pci_enum_function *a, const struct pci_en
     return a->addr.segment == b->addr.segment && a->addr.bus == b->addr.bus;
 }
 
-// The device whose own VGA the legacy ports reach where none is emulated: the
-// chipset sends them to one host bus, the firmware's VGA's, whatever the
-// plan's ports say.
-static const struct pci_enum_function *vga_ports_native(const struct pci_enum_function *card) {
-    if (card == NULL || (vga_reach(card) & PCI_COMMAND_IO) != 0) {
+// The device whose own VGA the legacy ranges of a kind reach where none is
+// emulated, PCI_COMMAND_IO for the ports and PCI_COMMAND_MEMORY for the
+// window: the chipset sends them to one host bus, the firmware's VGA's,
+// whatever the plan's ports say.
+static const struct pci_enum_function *vga_native(
+    const struct pci_enum_function *card,
+    uint32_t kind
+) {
+    if (card == NULL || (vga_reach(card) & kind) != 0) {
         return card;
     }
     const struct pci_enum_topology *t = pci_enum_topology();
     for (size_t i = 0; i < t->function_count; i++) {
         const struct pci_enum_function *f = &t->functions[i];
-        if (has_own_vga(f) && same_root_bus(f, card) && (vga_reach(f) & PCI_COMMAND_IO) != 0) {
+        if (has_own_vga(f) && same_root_bus(f, card) && (vga_reach(f) & kind) != 0) {
             return f;
         }
     }
     return NULL;
+}
+
+// Records whose own VGA the ports and the window reach, for vga_changes() to
+// tell of a change.
+static void vga_owners(
+    const struct pci_enum_function *ports,
+    const struct pci_enum_function *window
+) {
+    const struct pci_enum_function *ports_was = atomic_exchange_explicit(
+        &virt.vga_ports, ports, memory_order_relaxed
+    );
+    const struct pci_enum_function *window_was = atomic_exchange_explicit(
+        &virt.vga_window, window, memory_order_relaxed
+    );
+    if (ports != ports_was || window != window_was) {
+        atomic_store_explicit(&virt.vga_change, true, memory_order_release);
+    }
+}
+
+// Tells of a change of whose own VGA the legacy ranges reach, outside
+// virt.lock, as what follows them may take the other vCPUs out of the guest.
+static void vga_changes(void) {
+    if (virt.vga_changed != NULL
+     && atomic_exchange_explicit(&virt.vga_change, false, memory_order_acq_rel)) {
+        virt.vga_changed();
+    }
 }
 
 // What a route goes to, for the log.
@@ -2430,12 +2465,13 @@ static void vga_route_update(void) {
     static const struct pci_enum_function *unreachable_was;
     const struct pci_enum_function *card = pci_enum_vga();
     if (card == NULL || !vga_emulated()) {
-        atomic_store_explicit(&virt.vga_ports, vga_ports_native(card), memory_order_relaxed);
+        vga_owners(vga_native(card, PCI_COMMAND_IO), vga_native(card, PCI_COMMAND_MEMORY));
         return;
     }
     uint32_t emulated = vga_reach(card) & pci_port_vga_decodes(card);
     uint32_t host = 0;
     const struct pci_enum_function *ports_of = NULL;
+    const struct pci_enum_function *window_of = NULL;
     const struct pci_enum_function *other = NULL;
     const struct pci_enum_function *unreachable = NULL;
     const struct pci_enum_topology *t = pci_enum_topology();
@@ -2457,8 +2493,11 @@ static void vga_route_update(void) {
         if ((reach & PCI_COMMAND_IO) != 0) {
             ports_of = f;
         }
+        if ((reach & PCI_COMMAND_MEMORY) != 0) {
+            window_of = f;
+        }
     }
-    atomic_store_explicit(&virt.vga_ports, ports_of, memory_order_relaxed);
+    vga_owners(ports_of, window_of);
     int ports = route_of(emulated, host, PCI_COMMAND_IO);
     int window = route_of(emulated, host, PCI_COMMAND_MEMORY);
     bool to_host = ports == VGA_ROUTE_HOST || window == VGA_ROUTE_HOST;
@@ -2499,6 +2538,7 @@ void pci_virt_vga_route(void) {
     spinlock_acquire(&virt.lock);
     vga_route_update();
     spinlock_release(&virt.lock);
+    vga_changes();
 }
 
 // Whether a write to reg of vf can change where the legacy VGA ranges go: to
@@ -2699,6 +2739,7 @@ static void config_ports(
     }
     spinlock_release(&virt.lock);
     io_follow(wrote);
+    vga_changes();
 }
 
 static uint32_t ecam_reg(uint64_t offset) {
@@ -2756,6 +2797,7 @@ static void ecam_write(struct vcpu *v, void *ctx, uint64_t offset, size_t size, 
     }
     spinlock_release(&virt.lock);
     io_follow(wrote);
+    vga_changes();
 }
 
 static const struct mmio_ops ecam_ops = { .read = ecam_read, .write = ecam_write };
@@ -3180,6 +3222,19 @@ const struct pci_enum_function *pci_virt_vga_ports(void) {
     return atomic_load_explicit(&virt.vga_ports, memory_order_relaxed);
 }
 
+const struct pci_enum_function *pci_virt_vga_window(void) {
+    return atomic_load_explicit(&virt.vga_window, memory_order_relaxed);
+}
+
+void pci_virt_vga_follow(void (*changed)(void)) {
+    spinlock_acquire(&virt.lock);
+    virt.vga_changed = changed;
+    vga_route_update();
+    spinlock_release(&virt.lock);
+    atomic_store_explicit(&virt.vga_change, false, memory_order_relaxed);
+    changed();
+}
+
 // The command register and the I/O BARs are the device's, but what the guest
 // writes there has the decoding follow.
 static bool function_keeps(struct vfunction *vf, uint32_t offset, size_t size) {
@@ -3263,6 +3318,7 @@ void pci_virt_config_write(
     struct vfunction *wrote = function_write(addr, offset, size, value);
     spinlock_release(&virt.lock);
     io_follow(wrote);
+    vga_changes();
 }
 
 bool pci_virt_msix_access(

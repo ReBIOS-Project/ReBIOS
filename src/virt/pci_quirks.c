@@ -25,9 +25,11 @@
 #include <hw/pci_regs.h>
 #include <lib/heap.h>
 #include <lib/log.h>
+#include <lib/spinlock.h>
 #include <lib/util.h>
 #include <sys/mm.h>
 #include <sys/x86.h>
+#include <virt/gpt.h>
 #include <virt/io.h>
 #include <virt/mmio.h>
 #include <virt/pci_virt.h>
@@ -234,6 +236,16 @@ struct card {
     // for ports that tell nothing of its configuration space. NULL for none.
     bool (*vga)(struct card *card, uint16_t port, size_t size, bool in, uint32_t *value);
     uint8_t crtc_index;
+    // The page of the legacy VGA window that its registers take while the
+    // window reaches it, 0 for none, and what an access there does.
+    uint64_t window;
+    uint64_t (*window_access)(
+        struct card *card,
+        uint64_t offset,
+        size_t size,
+        bool write,
+        uint64_t value
+    );
     // NVIDIA's CR38h and offset in BAR 0 of the VGA ports, and registers of
     // the I/O BAR 5.
     uint8_t vga_mode;
@@ -265,6 +277,77 @@ struct rtl8168 {
 };
 
 static struct card *cards;
+
+static struct spinlock window_lock;
+// The page of the legacy VGA window that exits, rather than reaching the
+// host's 1:1, for the card the window reaches, and where no VGA is emulated,
+// its region: one more than its number, 0 for none yet.
+static uint64_t window_page;
+static struct card *window_card;
+static int window_region;
+
+static uint64_t window_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
+    (void)v;
+    (void)ctx;
+    return pci_quirks_window(window_page + offset, size, false, 0);
+}
+
+static void window_write(struct vcpu *v, void *ctx, uint64_t offset, size_t size, uint64_t value) {
+    (void)v;
+    (void)ctx;
+    pci_quirks_window(window_page + offset, size, true, value);
+}
+
+static const struct mmio_ops window_ops = { .read = window_read, .write = window_write };
+
+// The page that the registers of the card the window reaches take exits, and
+// no other: as the guest routes the window to another device, or as a card
+// moves its registers. That has ReBIOS carry out the guest's accesses to the
+// video memory there, an exception to its rule against reading video memory,
+// as those registers give a BAR's address.
+static void window_update(void) {
+    spinlock_acquire(&window_lock);
+    const struct pci_enum_function *f = pci_virt_vga_window();
+    struct card *card = cards;
+    while (card != NULL && (card->f != f || card->window_access == NULL || card->window == 0)) {
+        card = card->next;
+    }
+    uint64_t page = card != NULL ? card->window : 0;
+    uint64_t was = window_page;
+    window_card = card;
+    window_page = page;
+    if (page != was && vga_emulated()) {
+        vga_window_take(page);
+    } else if (page != was) {
+        if (window_region == 0) {
+            window_region = mmio_register(0, 0, &window_ops, NULL) + 1;
+        }
+        if (was != 0) {
+            gpt_map(was, was, PAGE_SIZE, GPT_RWX, MT_UC);
+        }
+        if (page != 0) {
+            gpt_map(page, 0, PAGE_SIZE, 0, 0);
+        }
+        if (window_region > 0) {
+            mmio_move(window_region - 1, page, page != 0 ? PAGE_SIZE : 0);
+        }
+        gpt_flush();
+    }
+    spinlock_release(&window_lock);
+}
+
+uint64_t pci_quirks_window(uint64_t address, size_t size, bool write, uint64_t value) {
+    uint64_t page = page_down(address);
+    struct card *card = window_card;
+    if (card != NULL && page == window_page && card->f == pci_virt_vga_window()) {
+        return card->window_access(card, address - page, size, write, value);
+    }
+    if (write) {
+        mmio_write_host(address, size, value);
+        return 0;
+    }
+    return mmio_read_host(address, size);
+}
 
 static uint32_t low_bits(size_t size) {
     return (uint32_t)(((uint64_t)1 << (8 * size)) - 1);
@@ -1283,11 +1366,61 @@ static void vga_access(
     }
 }
 
-static void vga_ports(uint16_t base, size_t count) {
-    struct io_handler handler = {
-        .base = base, .count = count, .access = vga_access, .ctx = (void *)(uintptr_t)base
-    };
-    io_register(&handler);
+// Where no VGA is emulated, the VGA ports that a card's handler has, which
+// trap only while they reach a card with one: their handlers' numbers, and
+// whether they trap.
+static const struct {
+    uint16_t base;
+    size_t count;
+} vga_ranges[] = {
+    { CRTC_INDEX_MONO, 2 },
+    { NVIDIA_VGA_PORT, CRTC_INDEX + 2 - NVIDIA_VGA_PORT }
+};
+static size_t vga_handlers[ARRAY_COUNT(vga_ranges)];
+static bool vga_started;
+static bool vga_trapped;
+// Whether the guest runs, as after pci_quirks_init().
+static bool vga_running;
+
+static void vga_ports_add(void) {
+    for (size_t i = 0; i < ARRAY_COUNT(vga_ranges); i++) {
+        struct io_handler handler = {
+            .base = vga_ranges[i].base, .count = 0, .access = vga_access,
+            .ctx = (void *)(uintptr_t)vga_ranges[i].base
+        };
+        vga_handlers[i] = io_register(&handler);
+    }
+    vga_started = true;
+}
+
+// The VGA ports trap while they reach a card with a handler, with the other
+// vCPUs out of the guest while it runs.
+static void vga_ports_update(void) {
+    const struct pci_enum_function *f = pci_virt_vga_ports();
+    struct card *card = cards;
+    while (card != NULL && (card->f != f || card->vga == NULL)) {
+        card = card->next;
+    }
+    bool trap = card != NULL;
+    if (!vga_started || trap == vga_trapped) {
+        return;
+    }
+    if (vga_running) {
+        vcpu_pause_others();
+    }
+    for (size_t i = 0; i < ARRAY_COUNT(vga_ranges); i++) {
+        io_move(vga_handlers[i], vga_ranges[i].base, trap ? vga_ranges[i].count : 0);
+    }
+    vga_trapped = trap;
+    if (vga_running) {
+        vcpu_resume_others();
+    }
+}
+
+// The guest routed the legacy VGA ranges anew.
+static void vga_follow(void) {
+    window_update();
+    vga_ports_update();
 }
 
 void pci_quirks_init(void) {
@@ -1327,8 +1460,8 @@ void pci_quirks_init(void) {
     }
     // The emulated VGA has the ports where there is one.
     if (vga && !vga_emulated()) {
-        vga_ports(CRTC_INDEX_MONO, 2);
-        vga_ports(NVIDIA_VGA_PORT, CRTC_INDEX + 2 - NVIDIA_VGA_PORT);
+        vga_ports_add();
     }
-    pci_virt_vga_route();
+    pci_virt_vga_follow(vga_follow);
+    vga_running = true;
 }

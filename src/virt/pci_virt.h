@@ -39,9 +39,15 @@ void pci_virt_cpu_init(const struct cpu *cpu);
 // Sends the legacy VGA ranges where the guest's PCI configuration routes them
 // (vga_route()). After vga_init().
 void pci_virt_vga_route(void);
-// The device whose own VGA the legacy VGA ports reach as the guest's PCI
-// configuration routes them, or NULL. After pci_virt_vga_route().
+// The devices whose own VGA the legacy VGA ports, and the window at A0000h,
+// reach as the guest's PCI configuration routes them, or NULL. After
+// pci_virt_vga_route().
 const struct pci_enum_function *pci_virt_vga_ports(void);
+const struct pci_enum_function *pci_virt_vga_window(void);
+// Routes the legacy VGA ranges as pci_virt_vga_route() does, then has
+// changed() run now and whenever either device changes, outside the
+// hypervisor's locks. After vga_init().
+void pci_virt_vga_follow(void (*changed)(void));
 
 // Registers of a function that another module keeps: read gives the dword at
 // the aligned reg, write merges the bytes of value under mask into it, and

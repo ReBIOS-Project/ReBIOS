@@ -35,4 +35,8 @@ void pci_quirks_init(void);
 // not, the access being the caller's to make. value is in and out.
 bool pci_quirks_vga(uint16_t port, size_t size, bool in, uint32_t *value);
 
+// Carries out the guest's access to a page of the legacy VGA window that a
+// card's registers take: what it reads.
+uint64_t pci_quirks_window(uint64_t address, size_t size, bool write, uint64_t value);
+
 #endif

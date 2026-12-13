@@ -211,6 +211,9 @@ static struct {
     // the lock as well.
     _Atomic(int) ports_route;
     int window_route;
+    // The window's page that a card's registers take (vga_window_take()), 0
+    // for none, which stays unmapped while the window goes to the host.
+    uint64_t taken;
 } vga;
 
 // The VBE modes, on video memory of their own, which the guest finds in the
@@ -1121,11 +1124,34 @@ static void window_byte_write(bool vbe_mode, uint32_t offset, uint8_t byte) {
     }
 }
 
+// Whether the window's byte at offset is on a page that a card's registers
+// take while the window goes to the host, whose accesses go to them. Under
+// vga.lock.
+static bool window_taken(uint64_t offset) {
+    return vga.window_route == VGA_ROUTE_HOST && page_down(WINDOW_BASE + offset) == vga.taken;
+}
+
+// An element of a string access, on a page a card's registers take.
+static void window_taken_access(uint64_t offset, size_t size, bool write, uint8_t *element) {
+    uint64_t value = 0;
+    for (size_t i = 0; write && i < size; i++) {
+        value |= (uint64_t)element[i] << (8 * i);
+    }
+    value = pci_quirks_window(WINDOW_BASE + offset, size, write, value);
+    for (size_t i = 0; !write && i < size; i++) {
+        element[i] = (uint8_t)(value >> (8 * i));
+    }
+}
+
 static uint64_t window_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
     (void)v;
     (void)ctx;
     uint64_t value = 0;
     spinlock_acquire(&vga.lock);
+    if (window_taken(offset)) {
+        spinlock_release(&vga.lock);
+        return pci_quirks_window(WINDOW_BASE + offset, size, false, 0);
+    }
     if (vga.window_route != VGA_ROUTE_EMULATED) {
         spinlock_release(&vga.lock);
         return size < 8 ? ((uint64_t)1 << (8 * size)) - 1 : UINT64_MAX;
@@ -1142,6 +1168,11 @@ static void window_write(struct vcpu *v, void *ctx, uint64_t offset, size_t size
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (window_taken(offset)) {
+        spinlock_release(&vga.lock);
+        pci_quirks_window(WINDOW_BASE + offset, size, true, value);
+        return;
+    }
     if (vga.window_route != VGA_ROUTE_EMULATED) {
         spinlock_release(&vga.lock);
         return;
@@ -1173,6 +1204,13 @@ static void window_read_string(
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (vga.window_route == VGA_ROUTE_HOST) {
+        spinlock_release(&vga.lock);
+        for (size_t n = 0; n < count; n++) {
+            window_taken_access(offset + (uint64_t)step * n, size, false, data + n * size);
+        }
+        return;
+    }
     if (vga.window_route != VGA_ROUTE_EMULATED) {
         memset(data, 0xff, size * count);
         spinlock_release(&vga.lock);
@@ -1203,6 +1241,15 @@ static void window_write_string(
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (vga.window_route == VGA_ROUTE_HOST) {
+        spinlock_release(&vga.lock);
+        for (size_t n = 0; n < count; n++) {
+            uint8_t element[8];
+            memcpy(element, same ? data : data + n * size, size);
+            window_taken_access(offset + (uint64_t)step * n, size, true, element);
+        }
+        return;
+    }
     if (vga.window_route != VGA_ROUTE_EMULATED) {
         spinlock_release(&vga.lock);
         return;
@@ -1460,6 +1507,15 @@ static void window_move_string(
     (void)v;
     (void)ctx;
     spinlock_acquire(&vga.lock);
+    if (vga.window_route == VGA_ROUTE_HOST) {
+        spinlock_release(&vga.lock);
+        for (size_t n = 0; n < count; n++) {
+            uint8_t element[8];
+            window_taken_access(source + (uint64_t)step * n, size, false, element);
+            window_taken_access(destination + (uint64_t)step * n, size, true, element);
+        }
+        return;
+    }
     if (vga.window_route != VGA_ROUTE_EMULATED) {
         spinlock_release(&vga.lock);
         return;
@@ -4037,6 +4093,27 @@ bool vga_emulated(void) {
     return vga.on;
 }
 
+// Keeps the page that a card's registers take unmapped. Under vga.lock.
+static void window_taken_unmap(void) {
+    if (vga.taken != 0) {
+        gpt_map(vga.taken, 0, PAGE_SIZE, 0, 0);
+    }
+}
+
+void vga_window_take(uint64_t page) {
+    spinlock_acquire(&vga.lock);
+    uint64_t was = vga.taken;
+    vga.taken = page;
+    if (vga.window_route == VGA_ROUTE_HOST) {
+        if (was != 0) {
+            gpt_map(was, was, PAGE_SIZE, GPT_RWX, MT_UC);
+        }
+        window_taken_unmap();
+        gpt_flush();
+    }
+    spinlock_release(&vga.lock);
+}
+
 void vga_route(int ports, int window) {
     if (!vga.on) {
         return;
@@ -4050,6 +4127,7 @@ void vga_route(int ports, int window) {
     window_update();
     if (window == VGA_ROUTE_HOST && was != VGA_ROUTE_HOST) {
         gpt_map(WINDOW_BASE, WINDOW_BASE, WINDOW_SIZE, GPT_RWX, MT_UC);
+        window_taken_unmap();
         gpt_flush();
     } else if (was == VGA_ROUTE_HOST && window != VGA_ROUTE_HOST) {
         gpt_map(WINDOW_BASE, 0, WINDOW_SIZE, 0, 0);
