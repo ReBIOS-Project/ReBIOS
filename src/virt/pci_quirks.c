@@ -619,11 +619,20 @@ static bool registers_write(
         return true;
     }
     const struct held *h = held_at(card, &p);
-    if (h != NULL) {
-        uint32_t whole = card_look(card, port, p.window, h->at);
-        return held_translate(card, h, &whole);
+    uint32_t whole = h != NULL ? card_look(card, port, p.window, h->at) : 0;
+    if (h == NULL || !held_translate(card, h, &whole)) {
+        return false;
     }
-    return false;
+    // A write there would move the card's address, where it takes one at all.
+    static _Atomic(bool) logged;
+    if (!atomic_exchange_explicit(&logged, true, memory_order_relaxed)) {
+        printf(
+            "PCI " PCI_CFG_ADDR_FMT ": a write to its register at %#x, which gives a BAR's "
+            "address, is dropped\n",
+            PCI_CFG_ADDR_ARGS(card->f->addr), h->at
+        );
+    }
+    return true;
 }
 
 // The bytes of an access from done on that are within one dword.
