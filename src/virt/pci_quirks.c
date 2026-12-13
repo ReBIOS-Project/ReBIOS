@@ -121,12 +121,19 @@
 // device ID, has no such copy: its video BIOS takes BAR 0's address from
 // CONFIG_CNTL at DCh, whose bits 13-4 are the address's bits 31-22, read-only
 // on PCI (mach64 Register Reference Guide, ATI-264VT and 3D RAGE, RRG-G02700,
-// CONFIG_CNTL and CONFIG_CHIP_ID). Its register block 0 is at 400h of BAR 2
-// too where it has one, through which X.Org's driver reads it
-// (xf86-video-mach64's atiprobe.c).
+// CONFIG_CNTL and CONFIG_CHIP_ID). From the CT on, it is in register block 0
+// too, at 400h of BAR 2 where there is one, else 400h below the end of BAR 0's
+// 8 MiB aperture, the size on PCI, and at BFC00h while CONFIG_CNTL's
+// CFG_MEM_VGA_AP_EN is set; on the GX and CX, it is not (RRG-G02700, 2-1 and
+// CONFIG_CNTL, and mach64 Register Reference Guide, RRG-S00700-05, 3-1).
+// X.Org's driver reads it there (xf86-video-mach64's atiprobe.c).
 #define MACH64_CONFIG 0xdc
 #define MACH64_REGISTERS_BAR 2
 #define MACH64_BLOCK_0 0x400
+#define MACH64_APERTURE 0x800000
+#define MACH64_BLOCK_SIZE 0x400
+#define MACH64_VGA_APERTURE ((uint32_t)0x4)
+#define MACH64_VGA_BLOCK_0 0xbfc00
 #define MACH64_CHIP_ID 0xe0
 #define MACH64_LOCATION ((uint32_t)0x3ff0)
 #define MACH64_LOCATION_SHIFT 18
@@ -334,6 +341,15 @@ static void window_update(void) {
         gpt_flush();
     }
     spinlock_release(&window_lock);
+}
+
+// The card's registers take the page of the legacy VGA window while the window
+// reaches it, or none for 0.
+static void window_take(struct card *card, uint64_t page) {
+    if (card->window != page) {
+        card->window = page;
+        window_update();
+    }
 }
 
 uint64_t pci_quirks_window(uint64_t address, size_t size, bool write, uint64_t value) {
@@ -826,6 +842,13 @@ static uint32_t mach64_config(const struct pci_enum_function *f, uint32_t config
     return (config & ~MACH64_LOCATION) | ((address >> MACH64_LOCATION_SHIFT) & MACH64_LOCATION);
 }
 
+// Register block 0 at BFC00h while CONFIG_CNTL, as the card has it, says.
+static void mach64_follow(struct card *card, uint32_t config) {
+    if (card->window_access != NULL) {
+        window_take(card, (config & MACH64_VGA_APERTURE) != 0 ? page_down(MACH64_VGA_BLOCK_0) : 0);
+    }
+}
+
 // CONFIG_CNTL through the I/O BAR.
 static void mach64_access(
     void *ctx,
@@ -835,34 +858,60 @@ static void mach64_access(
     bool in,
     uint32_t *value
 ) {
-    const struct pci_enum_function *f = ctx;
+    struct card *card = ctx;
+    uint16_t config_port = (uint16_t)(base + MACH64_CONFIG);
     if (!in) {
         io_native((uint16_t)(base + offset), size, false, *value);
+        mach64_follow(card, inl(config_port));
         return;
     }
-    uint32_t config = mach64_config(f, inl((uint16_t)(base + MACH64_CONFIG)));
+    uint32_t config = mach64_config(card->f, inl(config_port));
     *value = (config >> (8 * (offset - MACH64_CONFIG))) & low_bits(size);
 }
 
-// CONFIG_CNTL in register block 0 of BAR 2, whose page has the drawing
-// engine's registers too.
-static uint64_t mach64_page_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
-    (void)v;
-    const struct pages *p = ctx;
-    uintptr_t host = p->card->registers + p->start;
-    uint64_t value = mmio_read_host(host + offset, size);
-    uint64_t at = MACH64_BLOCK_0 + MACH64_CONFIG - p->start;
-    if (offset + size <= at || offset >= at + 4) {
+// An access to a page of register block 0 at host, CONFIG_CNTL at config in
+// it. The page has the drawing engine's registers too.
+static uint64_t mach64_block(
+    struct card *card,
+    uintptr_t host,
+    uint64_t config,
+    uint64_t offset,
+    size_t size,
+    bool write,
+    uint64_t value
+) {
+    bool there = offset < config + 4 && offset + size > config;
+    if (write) {
+        mmio_write_host(host + offset, size, value);
+        if (there) {
+            mach64_follow(card, (uint32_t)mmio_read_host(host + config, 4));
+        }
+        return 0;
+    }
+    value = mmio_read_host(host + offset, size);
+    if (!there) {
         return value;
     }
-    uint64_t config = mach64_config(p->card->f, (uint32_t)mmio_read_host(host + at, 4));
+    uint64_t given = mach64_config(card->f, (uint32_t)mmio_read_host(host + config, 4));
     for (size_t i = 0; i < size; i++) {
-        if (offset + i >= at && offset + i < at + 4) {
-            uint64_t byte = (config >> (8 * (offset + i - at))) & 0xff;
+        if (offset + i >= config && offset + i < config + 4) {
+            uint64_t byte = (given >> (8 * (offset + i - config))) & 0xff;
             value = (value & ~((uint64_t)0xff << (8 * i))) | byte << (8 * i);
         }
     }
     return value;
+}
+
+// Where in its page register block 0 is.
+static uint64_t mach64_block_in_page(const struct card *card) {
+    return card->bar == MACH64_REGISTERS_BAR ? MACH64_BLOCK_0 : PAGE_SIZE - MACH64_BLOCK_SIZE;
+}
+
+static uint64_t mach64_page_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
+    (void)v;
+    const struct pages *p = ctx;
+    uint64_t config = mach64_block_in_page(p->card) + MACH64_CONFIG;
+    return mach64_block(p->card, p->card->registers + p->start, config, offset, size, false, 0);
 }
 
 static void mach64_page_write(
@@ -874,12 +923,52 @@ static void mach64_page_write(
 ) {
     (void)v;
     const struct pages *p = ctx;
-    mmio_write_host(p->card->registers + p->start + offset, size, value);
+    uint64_t config = mach64_block_in_page(p->card) + MACH64_CONFIG;
+    mach64_block(p->card, p->card->registers + p->start, config, offset, size, true, value);
 }
 
 static const struct mmio_ops mach64_page_ops = {
     .read = mach64_page_read, .write = mach64_page_write
 };
+
+static uint64_t mach64_window(
+    struct card *card,
+    uint64_t offset,
+    size_t size,
+    bool write,
+    uint64_t value
+) {
+    uintptr_t host = page_down(MACH64_VGA_BLOCK_0);
+    uint64_t config = MACH64_VGA_BLOCK_0 - host + MACH64_CONFIG;
+    return mach64_block(card, host, config, offset, size, write, value);
+}
+
+// Where it has CONFIG_CNTL in memory: BAR 2, as X.Org's driver takes it where
+// that has a page, else the end of the aperture where CONFIG_CNTL reads there
+// as through the I/O BAR, which it does not on the GX and CX. The page exits,
+// and without BAR 2 the rest of it is video memory, which ReBIOS then reads
+// for the guest: an exception to its rule against reading video memory, as
+// CONFIG_CNTL gives a BAR's address.
+static void mach64_memory(struct card *card, uint32_t config) {
+    const struct pci_enum_function *f = card->f;
+    const struct pci_enum_bar *aux = &f->bars[MACH64_REGISTERS_BAR];
+    uint32_t block;
+    if (is_memory(aux) && aux->size >= PAGE_SIZE) {
+        block = MACH64_BLOCK_0;
+    } else {
+        card->bar = 0;
+        card->registers = is_memory(&f->bars[0]) ? f->bars[0].base : 0;
+        block = MACH64_APERTURE - MACH64_BLOCK_SIZE;
+        if (!registers_map(card, block + MACH64_CONFIG, 4)
+         || mmio_read_host(card->registers + block + MACH64_CONFIG, 4) != config) {
+            return;
+        }
+    }
+    pages_trap(card, block + MACH64_CONFIG, 4, &mach64_page_ops);
+    card->window_access = mach64_window;
+    mm_map_device(page_down(MACH64_VGA_BLOCK_0), PAGE_SIZE);
+    mach64_follow(card, config);
+}
 
 static bool mach64_add(const struct pci_enum_function *f) {
     const struct pci_enum_bar *io = &f->bars[ATI_IO_BAR_OLD];
@@ -887,15 +976,14 @@ static bool mach64_add(const struct pci_enum_function *f) {
      || inw((uint16_t)(io->base + MACH64_CHIP_ID)) != f->device_id) {
         return false;
     }
-    bool trapped = pci_virt_trap_io(
-        f->addr, ATI_IO_BAR_OLD, MACH64_CONFIG, 4, mach64_access, (void *)(uintptr_t)f
-    );
-    if (!trapped) {
-        return false;
-    }
     struct card *card = card_add(f, MACH64_REGISTERS_BAR);
-    pages_trap(card, MACH64_BLOCK_0 + MACH64_CONFIG, 4, &mach64_page_ops);
-    return true;
+    bool trapped = pci_virt_trap_io(
+        f->addr, ATI_IO_BAR_OLD, MACH64_CONFIG, 4, mach64_access, card
+    );
+    if (trapped) {
+        mach64_memory(card, inl((uint16_t)(io->base + MACH64_CONFIG)));
+    }
+    return trapped;
 }
 
 static void ati_ports(
