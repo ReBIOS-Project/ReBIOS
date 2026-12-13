@@ -19,20 +19,22 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <virt/io.h>
+#include <lib/heap.h>
 #include <lib/log.h>
 #include <sys/x86.h>
 #include <virt/virt.h>
 
-#define MAX_IO_HANDLERS 32
+#define FIRST_HANDLERS 32
 #define LEGACY_PORTS 0x1000
 #define PORTS 0x10000
 
-static struct io_handler handlers[MAX_IO_HANDLERS];
+static struct io_handler *handlers;
 static size_t handler_count;
+static size_t handler_capacity;
 // The handler of each port below LEGACY_PORTS, one past its index, or 0: the
 // first registered for the port, as the search above them finds, at once for
 // the ports most exits are for.
-static uint8_t legacy_handlers[LEGACY_PORTS];
+static uint16_t legacy_handlers[LEGACY_PORTS];
 // The ports io_block() keeps from the guest, whatever gives them.
 static uint8_t denied[PORTS / 8];
 // How many of what the guest gets have each port below 1000h.
@@ -43,14 +45,14 @@ void io_init(void) {
 }
 
 void io_register(const struct io_handler *handler) {
-    if (handler_count == MAX_IO_HANDLERS) {
-        panic("Too many I/O handlers\n");
-    }
+    handlers = heap_grow(
+        handlers, handler_count, &handler_capacity, sizeof(struct io_handler), FIRST_HANDLERS
+    );
     handlers[handler_count++] = *handler;
     for (size_t port = handler->base; port < LEGACY_PORTS && port - handler->base < handler->count;
          port++) {
         if (legacy_handlers[port] == 0) {
-            legacy_handlers[port] = (uint8_t)handler_count;
+            legacy_handlers[port] = (uint16_t)handler_count;
         }
     }
     virt_intercept_io(handler->base, handler->count, true);
