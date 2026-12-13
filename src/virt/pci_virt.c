@@ -3166,6 +3166,35 @@ const struct pci_enum_function *pci_virt_vga_ports(void) {
     return atomic_load_explicit(&virt.vga_ports, memory_order_relaxed);
 }
 
+// The command register and the I/O BARs are the device's, but what the guest
+// writes there has the decoding follow.
+static bool function_keeps(struct vfunction *vf, uint32_t offset, size_t size) {
+    if (vf->hidden || in_rebar(vf, offset) || in_sriov(vf, offset) || in_vf_rebar(vf, offset)) {
+        return true;
+    }
+    uint32_t reg = offset & ~(uint32_t)3;
+    uint32_t value;
+    if (vf->hook != NULL && vf->hook->read(vf->hook_ctx, reg, &value)) {
+        return true;
+    }
+    // A capability's ID and next pointer are the device's.
+    bool control = (offset & 3) + size > PCI_MSI_FLAGS;
+    if (reg == vf->f->msi_cap || reg == vf->f->msix_cap) {
+        return reg != 0 && control;
+    }
+    bool bar = reg >= PCI_BASE_ADDRESS_0 && reg < PCI_BASE_ADDRESS_0 + 4 * BAR_COUNT;
+    return msi_reg(vf, reg) || reg == PCI_COMMAND || bar
+        || (reg < PCI_STD_HEADER_SIZEOF && is_kept(vf, reg));
+}
+
+bool pci_virt_config_kept(struct pci_cfg_addr addr, uint32_t offset, size_t size) {
+    spinlock_acquire(&virt.lock);
+    struct vfunction *vf = vfunction_find(addr);
+    bool kept = vf != NULL && function_keeps(vf, offset, size);
+    spinlock_release(&virt.lock);
+    return kept;
+}
+
 uint32_t pci_virt_config_read(struct pci_cfg_addr addr, uint32_t offset, size_t size) {
     spinlock_acquire(&virt.lock);
     uint32_t value = function_read(addr, offset, size);

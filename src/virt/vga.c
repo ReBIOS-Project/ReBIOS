@@ -47,6 +47,7 @@
 #include <virt/nsvm.h>
 #include <virt/nvmx.h>
 #include <virt/pci_plan.h>
+#include <virt/pci_quirks.h>
 #include <virt/pci_virt.h>
 #include <virt/vcpu.h>
 #include <virt/vga_draw.h>
@@ -1948,9 +1949,13 @@ static void ports_access(
 ) {
     (void)v;
     (void)ctx;
+    uint16_t port = (uint16_t)(PORT_BASE + offset);
+    // Outside the lock, as it may write to the guest's configuration space.
+    if (ports_route() == VGA_ROUTE_HOST && pci_quirks_vga(port, size, in, value)) {
+        return;
+    }
     spinlock_acquire(&vga.lock);
     frames.access_timed = false;
-    uint16_t port = (uint16_t)(PORT_BASE + offset);
     if (ports_route() == VGA_ROUTE_HOST) {
         *value = io_native(port, size, in, *value);
         spinlock_release(&vga.lock);
@@ -1985,11 +1990,6 @@ static void ports_access_block(
     uint8_t *data,
     size_t count
 ) {
-    (void)v;
-    (void)ctx;
-    spinlock_acquire(&vga.lock);
-    frames.access_timed = false;
-    uint16_t port = (uint16_t)(PORT_BASE + offset);
     if (ports_route() == VGA_ROUTE_HOST) {
         for (size_t n = 0; n < count; n++) {
             uint8_t *element = data + n * size;
@@ -1997,14 +1997,16 @@ static void ports_access_block(
             for (size_t i = 0; i < size; i++) {
                 value |= (uint32_t)element[i] << (8 * i);
             }
-            value = io_native(port, size, in, value);
+            ports_access(v, ctx, offset, size, in, &value);
             for (size_t i = 0; in && i < size; i++) {
                 element[i] = (uint8_t)(value >> (8 * i));
             }
         }
-        spinlock_release(&vga.lock);
         return;
     }
+    spinlock_acquire(&vga.lock);
+    frames.access_timed = false;
+    uint16_t port = (uint16_t)(PORT_BASE + offset);
     // A palette's bytes for the DAC's data register, as OUTS writes them, go
     // to it without the other ports' dispatch.
     if (!in && size == 1 && port == 0x3c9 && ports_route() == VGA_ROUTE_EMULATED) {

@@ -15,12 +15,11 @@
 // You should have received a copy of the GNU General Public License along with
 // ReBIOS. If not, see <https://www.gnu.org/licenses/>.
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <virt/pci_quirks.h>
-#include <core.h>
-#include <handoff.h>
 #include <hw/pci_cfg.h>
 #include <hw/pci_enum.h>
 #include <hw/pci_regs.h>
@@ -33,21 +32,26 @@
 #include <virt/mmio.h>
 #include <virt/pci_virt.h>
 #include <virt/vcpu.h>
+#include <virt/vga.h>
 
-// NVIDIA's GPUs copy their configuration space into BAR0: its first 256 bytes
+// NVIDIA's GPUs copy their configuration space into BAR 0: its first 256 bytes
 // at 1800h on the NV04 family, all of it at 88000h from the NV40 family on
 // (Linux 7.3.8's nouveau, drivers/gpu/drm/nouveau/nvkm/subdev/pci/nv04.c and
-// nv40.c). The older copy also answers through the VGA ports, after 338h, the
-// offset at 3D0h, then 538h to read or 738h to write go to 3D4h, and through
-// the address and data registers at 8 and Ch of the I/O BAR 5, while the
-// registers at 0 and 4 have their bit 0 set.
-#define NVIDIA_MIRROR_OLD 0x1800
-#define NVIDIA_MIRROR 0x88000
-#define NVIDIA_VGA_DATA 0x3d0
-#define NVIDIA_VGA_INDEX 0x3d4
-#define NVIDIA_VGA_SELECT 0x338
-#define NVIDIA_VGA_READ 0x538
-#define NVIDIA_VGA_WRITE 0x738
+// nv40.c). The copies take writes, to the BARs too
+// (NV_PCFG_XVE_REGISTER_WR_MAP in NVIDIA's open-gpu-kernel-modules). BAR 0 is
+// also behind the address and data registers at 8 and Ch of the I/O BAR 5,
+// while the registers at 0 and 4 have their bit 0 set, and behind the VGA
+// ports: CR38h's bit 0 turns 3D0h to 3D3h on, and its bits 3-1 give which
+// register those are, the offset in BAR 0, the data there, or the data in
+// parts (envytools f102b82, docs/hw/display/nv3/pcrtc.rst and
+// docs/hw/bus/prma.rst).
+#define NVIDIA_COPY_NV04 0x1800
+#define NVIDIA_COPY_NV40 0x88000
+#define NVIDIA_VGA_PORT 0x3d0
+#define NVIDIA_VGA_MODE 0x38
+#define NVIDIA_VGA_OFFSET 3
+#define NVIDIA_VGA_DATA_WHOLE 5
+#define NVIDIA_VGA_DATA_PARTS 7
 #define NVIDIA_WINDOW_BAR 5
 #define NVIDIA_WINDOW_MASTER 0x0
 #define NVIDIA_WINDOW_ENABLE 0x4
@@ -55,15 +59,22 @@
 #define NVIDIA_WINDOW_DATA 0xc
 #define NVIDIA_WINDOW_PORTS 16
 
-// AMD's GPUs copy their configuration space into their register BAR at 4000h,
-// which the address and data registers at 0 and 4 of their I/O BAR 4 reach
-// too.
-#define ATI_MIRROR 0x4000
-#define ATI_REGISTERS_BAR 2
-#define ATI_WINDOW_BAR 4
-#define ATI_WINDOW_ADDRESS 0x0
-#define ATI_WINDOW_DATA 0x4
-#define ATI_WINDOW_PORTS 8
+// AMD's GPUs copy theirs among their registers at 4000h from the HD 2000 on,
+// of the function that MM_CFGREGS_CNTL selects, with writes only while its
+// MM_WR_TO_CFG_EN is set (Linux 7.3.8's radeon, drivers/gpu/drm/radeon/r600.c,
+// and amdgpu, drivers/gpu/drm/amd/include/asic_reg/bif/bif_5_0_sh_mask.h).
+#define ATI_COPY_4000 0x4000
+#define ATI_MM_CFGREGS_CNTL 0x544c
+#define ATI_MM_CFG_FUNC_SEL ((uint32_t)0x7)
+#define ATI_MM_WR_TO_CFG_EN ((uint32_t)0x8)
+
+// Their registers are in BAR 5 or BAR 2, all of them also behind MM_INDEX and
+// MM_DATA, and the first 256 bytes are the I/O BAR's ports too.
+#define ATI_MM_INDEX 0x0
+#define ATI_MM_DATA 0x4
+#define ATI_IO_BAR 4
+#define ATI_REGISTERS_BAR_HD2000 2
+#define ATI_REGISTERS_BAR 5
 
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
 // writes the MSI-X table: the data at ERIDR, then the address at ERIAR with
@@ -80,54 +91,66 @@
 #define RTL8168_ERIAR_MSIX ((uint32_t)0x00010000)
 #define RTL8168_ERIAR_OFFSET ((uint32_t)0x00000fff)
 
-// A copy of the configuration space in a memory BAR, the rest of the pages it
-// is on the device's.
-struct mirror {
-    struct pci_cfg_addr addr;
-    // Where the trapped pages start in the BAR, and on the host.
-    uint64_t page_offset;
-    uintptr_t host;
-    uint64_t start;
-    uint64_t size;
-    // NVIDIA's, whose driver acknowledges an MSI by writing to the read-only
-    // ID and next registers of the MSI capability through the copy, which the
-    // device must see.
-    uint8_t msi_cap;
+// The VGA's CRTC index port, with its data port after it.
+#define CRTC_INDEX 0x3d4
+
+// Whether a card has a copy where others of its vendor do.
+#define COPY_UNKNOWN 0
+#define COPY_ABSENT 1
+#define COPY_PRESENT 2
+
+// A copy of f's configuration space on a card.
+struct copy {
+    uint32_t start;
+    uint32_t size;
+    const struct pci_enum_function *f;
+    bool writable;
+    // MM_CFGREGS_CNTL gives its function, and whether it takes writes.
+    bool selected;
+    _Atomic(int) state;
 };
 
-// An address and data register pair that reaches a copy of the configuration
-// space where the address falls in it: matches, under masks, give where.
-#define WINDOW_MATCHES 2
-
+// An address register, what the guest last wrote there, and its data register.
 struct window {
-    struct pci_cfg_addr addr;
-    uint16_t port;
-    uint16_t address_offset;
-    uint16_t data_offset;
-    uint32_t match[WINDOW_MATCHES];
-    uint32_t mask[WINDOW_MATCHES];
-    size_t match_count;
-    // NVIDIA's window answers only while its registers at 0 and 4 enable it.
-    bool gated;
-    uint32_t master;
-    uint32_t enable;
-    // Where the address register points into the configuration space, if it
-    // does.
-    bool open;
-    uint32_t config;
+    uint32_t address_at;
+    uint32_t data_at;
+    uint32_t address;
 };
 
-// Where the VGA ports' sequence has got to.
-#define NVIDIA_VGA_NONE 0
-#define NVIDIA_VGA_SELECTED 1
-#define NVIDIA_VGA_WINDOW 2
-#define NVIDIA_VGA_READING 3
-#define NVIDIA_VGA_WRITING 4
+struct card {
+    struct card *next;
+    const struct pci_enum_function *f;
+    // The BAR that its registers are in, and where that is: 0 for nowhere.
+    unsigned int bar;
+    uintptr_t registers;
+    struct copy *copies;
+    size_t copy_count;
+    size_t copy_capacity;
+    struct window windows[1];
+    size_t window_count;
+    // Carries out an access to the VGA ports while they are the card's: false
+    // for ports that tell nothing of its configuration space. NULL for none.
+    bool (*vga)(struct card *card, uint16_t port, size_t size, bool in, uint32_t *value);
+    uint8_t crtc_index;
+    // NVIDIA's CR38h and offset in BAR 0 of the VGA ports, and registers of
+    // the I/O BAR 5.
+    uint8_t vga_mode;
+    uint32_t vga_offset;
+    uint32_t window_master;
+    uint32_t window_enable;
+    uint32_t window_address;
+};
 
-struct nvidia_vga {
-    struct pci_cfg_addr addr;
-    unsigned int state;
-    uint32_t offset;
+// Trapped pages of a card's registers, from the one at start on.
+struct pages {
+    struct card *card;
+    uint32_t start;
+};
+
+// Where an access to a card's registers leads, directly or through a window.
+struct place {
+    uint32_t at;
+    const struct window *window;
 };
 
 struct rtl8168 {
@@ -138,256 +161,405 @@ struct rtl8168 {
     uint32_t data;
 };
 
-static uint64_t config_read(struct pci_cfg_addr addr, uint32_t offset, size_t size) {
-    if (size == 8) {
-        return pci_virt_config_read(addr, offset, 4)
-             | (uint64_t)pci_virt_config_read(addr, offset + 4, 4) << 32;
+static struct card *cards;
+
+static uint32_t low_bits(size_t size) {
+    return (uint32_t)(((uint64_t)1 << (8 * size)) - 1);
+}
+
+static bool is_memory(const struct pci_enum_bar *b) {
+    return (b->kind == PCI_ENUM_BAR_MEM32 || b->kind == PCI_ENUM_BAR_MEM64) && b->base != 0;
+}
+
+// A dword of the card's registers, through its I/O BAR at port, or through
+// memory for 0.
+static uint32_t card_in(const struct card *card, uint16_t port, uint32_t at) {
+    return port != 0
+         ? inl((uint16_t)(port + at))
+         : (uint32_t)mmio_read_host(card->registers + at, 4);
+}
+
+static void card_out(const struct card *card, uint16_t port, uint32_t at, uint32_t value) {
+    if (port != 0) {
+        outl((uint16_t)(port + at), value);
+    } else {
+        mmio_write_host(card->registers + at, 4, value);
     }
-    return pci_virt_config_read(addr, offset, size);
 }
 
-static void config_write(struct pci_cfg_addr addr, uint32_t offset, size_t size, uint64_t value) {
-    if (size == 8) {
-        pci_virt_config_write(addr, offset, 4, (uint32_t)value);
-        pci_virt_config_write(addr, offset + 4, 4, (uint32_t)(value >> 32));
-        return;
+// ReBIOS's own look at a dword of the card's, the way the guest's access came:
+// through a window, which the guest keeps its other processors from meanwhile,
+// and which gets back what the guest has there, or directly for NULL.
+static uint32_t card_look(
+    const struct card *card,
+    uint16_t port,
+    const struct window *w,
+    uint32_t at
+) {
+    if (w == NULL) {
+        return card_in(card, port, at);
     }
-    pci_virt_config_write(addr, offset, size, (uint32_t)value);
+    uint32_t was = card_in(card, port, w->address_at);
+    card_out(card, port, w->address_at, at);
+    uint32_t value = card_in(card, port, w->data_at);
+    card_out(card, port, w->address_at, was);
+    return value;
 }
 
-static bool within(uint64_t at, size_t size, uint64_t start, uint64_t length) {
-    return at >= start && at + size <= start + length;
+// Whether the card has the copy, which starts with the vendor's ID: the device
+// ID can be another than the function's, as a bridge between an NVIDIA GPU and
+// an AGP bus gives its own there (envytools f102b82, docs/hw/bus/pci.rst). A
+// card that does not answer yet is asked again.
+static bool copy_there(
+    const struct card *card,
+    uint16_t port,
+    const struct window *w,
+    struct copy *c
+) {
+    int state = atomic_load_explicit(&c->state, memory_order_relaxed);
+    if (state == COPY_UNKNOWN) {
+        uint32_t ids = card_look(card, port, w, c->start);
+        if (ids == UINT32_MAX) {
+            return false;
+        }
+        state = (ids & 0xffff) == c->f->vendor_id ? COPY_PRESENT : COPY_ABSENT;
+        atomic_store_explicit(&c->state, state, memory_order_relaxed);
+        if (state == COPY_PRESENT) {
+            printf(
+                "PCI " PCI_CFG_ADDR_FMT ": the copy of " PCI_CFG_ADDR_FMT "'s configuration space "
+                "at %#x of its registers is the guest's\n",
+                PCI_CFG_ADDR_ARGS(card->f->addr), PCI_CFG_ADDR_ARGS(c->f->addr), c->start
+            );
+        }
+    }
+    return state == COPY_PRESENT;
 }
 
-static uint64_t mirror_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
-    (void)v;
-    const struct mirror *m = ctx;
-    uint64_t at = m->page_offset + offset;
-    // Read anyway, as the device may count on it.
-    uint64_t value = mmio_read_host(m->host + offset, size);
-    if (within(at, size, m->start, m->size)) {
-        value = config_read(m->addr, (uint32_t)(at - m->start), size);
+static struct copy *copy_at(const struct card *card, const struct place *p, size_t size) {
+    for (size_t i = 0; i < card->copy_count; i++) {
+        struct copy *c = &card->copies[i];
+        if (p->at >= c->start && p->at - c->start + size <= c->size) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+// The function whose configuration space the copy is of, and whether the copy
+// takes writes.
+static struct pci_cfg_addr copy_of(
+    const struct card *card,
+    uint16_t port,
+    const struct window *w,
+    const struct copy *c,
+    bool *writable
+) {
+    struct pci_cfg_addr addr = c->f->addr;
+    *writable = c->writable;
+    if (c->selected) {
+        uint32_t control = card_look(card, port, w, ATI_MM_CFGREGS_CNTL);
+        addr.function = (uint8_t)(control & ATI_MM_CFG_FUNC_SEL);
+        *writable = (control & ATI_MM_WR_TO_CFG_EN) != 0;
+    }
+    return addr;
+}
+
+// Where an access within a dword of the registers leads.
+static struct place place_of(const struct card *card, uint32_t at, size_t size) {
+    for (size_t i = 0; i < card->window_count; i++) {
+        const struct window *w = &card->windows[i];
+        if (at >= w->data_at && at + size <= w->data_at + 4) {
+            // The card ignores the address's bits 1-0.
+            return (struct place){ (w->address & ~(uint32_t)3) + (at - w->data_at), w };
+        }
+    }
+    return (struct place){ at, NULL };
+}
+
+// What the guest reads within a dword of the registers, where the card gave
+// value.
+static uint32_t registers_read(
+    const struct card *card,
+    uint16_t port,
+    uint32_t at,
+    size_t size,
+    uint32_t value
+) {
+    struct place p = place_of(card, at, size);
+    struct copy *c = copy_at(card, &p, size);
+    if (c != NULL && copy_there(card, port, p.window, c)) {
+        bool writable;
+        struct pci_cfg_addr addr = copy_of(card, port, p.window, c, &writable);
+        uint32_t offset = p.at - c->start;
+        return pci_virt_config_kept(addr, offset, size)
+             ? pci_virt_config_read(addr, offset, size)
+             : value;
     }
     return value;
 }
 
-static void mirror_write(struct vcpu *v, void *ctx, uint64_t offset, size_t size, uint64_t value) {
+// False where the guest's write within a dword of the registers is the card's
+// to take.
+static bool registers_write(
+    struct card *card,
+    uint16_t port,
+    uint32_t at,
+    size_t size,
+    uint32_t value
+) {
+    struct place p = place_of(card, at, size);
+    for (size_t i = 0; i < card->window_count; i++) {
+        struct window *w = &card->windows[i];
+        if (p.at >= w->address_at && p.at + size <= w->address_at + 4) {
+            unsigned int shift = 8 * (unsigned int)(p.at - w->address_at);
+            uint32_t mask = low_bits(size) << shift;
+            w->address = (w->address & ~mask) | ((value << shift) & mask);
+            return false;
+        }
+    }
+    struct copy *c = copy_at(card, &p, size);
+    if (c != NULL && copy_there(card, port, p.window, c)) {
+        bool writable;
+        struct pci_cfg_addr addr = copy_of(card, port, p.window, c, &writable);
+        uint32_t offset = p.at - c->start;
+        if (!pci_virt_config_kept(addr, offset, size)) {
+            return false;
+        }
+        if (writable) {
+            pci_virt_config_write(addr, offset, size, value);
+        }
+        return true;
+    }
+    return false;
+}
+
+// The bytes of an access from done on that are within one dword.
+static size_t dword_part(uint64_t at, size_t size, size_t done) {
+    size_t part = 4 - (size_t)((at + done) & 3);
+    return part < size - done ? part : size - done;
+}
+
+static uint64_t pages_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
     (void)v;
-    const struct mirror *m = ctx;
-    uint64_t at = m->page_offset + offset;
-    if (!within(at, size, m->start, m->size)) {
-        mmio_write_host(m->host + offset, size, value);
+    const struct pages *p = ctx;
+    uint32_t at = p->start + (uint32_t)offset;
+    // The card is read whatever the guest gets, as it may count on that.
+    uint64_t value = mmio_read_host(p->card->registers + at, size);
+    uint64_t given = 0;
+    for (size_t done = 0, part; done < size; done += part) {
+        part = dword_part(at, size, done);
+        uint32_t bytes = (uint32_t)(value >> (8 * done)) & low_bits(part);
+        bytes = registers_read(p->card, 0, at + (uint32_t)done, part, bytes);
+        given |= (uint64_t)bytes << (8 * done);
+    }
+    return given;
+}
+
+static void pages_write(struct vcpu *v, void *ctx, uint64_t offset, size_t size, uint64_t value) {
+    (void)v;
+    const struct pages *p = ctx;
+    uint32_t at = p->start + (uint32_t)offset;
+    uintptr_t host = p->card->registers + at;
+    bool taken[] = { false, false };
+    size_t parts = 0;
+    for (size_t done = 0, part; done < size; done += part, parts++) {
+        part = dword_part(at, size, done);
+        uint32_t bytes = (uint32_t)(value >> (8 * done)) & low_bits(part);
+        taken[parts] = registers_write(p->card, 0, at + (uint32_t)done, part, bytes);
+    }
+    // What is all the card's reaches it whole.
+    if (!taken[0] && !taken[1]) {
+        mmio_write_host(host, size, value);
         return;
     }
-    uint32_t config = (uint32_t)(at - m->start);
-    config_write(m->addr, config, size, value);
-    if (m->msi_cap != 0 && within(config, size, m->msi_cap, PCI_MSI_FLAGS)) {
-        mmio_write_host(m->host + offset, size, value);
+    for (size_t n = 0; n < parts; n++) {
+        if (!taken[n]) {
+            mmio_write_host(host + 4 * n, 4, (uint32_t)(value >> (32 * n)));
+        }
     }
 }
 
-static const struct mmio_ops mirror_ops = { .read = mirror_read, .write = mirror_write };
+static const struct mmio_ops pages_ops = { .read = pages_read, .write = pages_write };
 
-static void mirror_add(
-    const struct pci_enum_function *f,
-    unsigned int bar,
-    uint64_t start,
-    uint64_t size,
-    bool nvidia
-) {
-    const struct pci_enum_bar *b = &f->bars[bar];
-    if ((b->kind != PCI_ENUM_BAR_MEM32 && b->kind != PCI_ENUM_BAR_MEM64) || b->base == 0
-     || start + size > b->size) {
+// The card's registers from start on, mapped for ReBIOS: false where its BAR
+// has none there.
+static bool registers_map(const struct card *card, uint32_t start, size_t size) {
+    if (card->registers == 0 || (uint64_t)start + size > card->f->bars[card->bar].size) {
+        return false;
+    }
+    uintptr_t first = page_down(card->registers + start);
+    mm_map_device(first, page_up(card->registers + start + size) - first);
+    return true;
+}
+
+static void pages_trap(struct card *card, uint32_t start, size_t size) {
+    if (!registers_map(card, start, size)) {
         return;
     }
-    struct mirror *m = kmalloc(sizeof(struct mirror));
-    *m = (struct mirror){
-        .addr = f->addr,
-        .page_offset = page_down(start),
-        .host = b->base + page_down(start),
-        .start = start,
-        .size = size,
-        .msi_cap = nvidia ? f->msi_cap : 0
-    };
-    mm_map_device(m->host, page_up(start + size) - page_down(start));
-    if (!pci_virt_trap(f->addr, bar, start, size, &mirror_ops, m)) {
+    struct pages *p = kmalloc(sizeof(struct pages));
+    *p = (struct pages){ .card = card, .start = (uint32_t)page_down(start) };
+    if (!pci_virt_trap(card->f->addr, card->bar, start, size, &pages_ops, p)) {
         printf(
-            "PCI %02x:%02x.%x: the copy of its configuration space at BAR%u+%#llx stays the "
-            "host's\n",
-            f->addr.bus, f->addr.device, f->addr.function, bar, (unsigned long long)start
+            "PCI " PCI_CFG_ADDR_FMT ": its registers at BAR%u+%#x may give the host's addresses\n",
+            PCI_CFG_ADDR_ARGS(card->f->addr), card->bar, start
         );
     }
 }
 
-static uint32_t port_in(uint16_t port, size_t size) {
-    switch (size) {
-        case 1: {
-            return inb(port);
-        }
-        case 2: {
-            return inw(port);
-        }
-        default: {
-            return inl(port);
+// Adds a copy, or gives false where the card tells that it has none there, so
+// that its other registers in those pages do not exit.
+static bool copy_add(struct card *card, struct copy copy) {
+    if (registers_map(card, copy.start, copy.size)) {
+        copy_there(card, 0, NULL, &copy);
+        if (copy.state == COPY_ABSENT) {
+            return false;
         }
     }
+    card->copies = heap_grow(
+        card->copies, card->copy_count, &card->copy_capacity, sizeof(struct copy), 4
+    );
+    card->copies[card->copy_count++] = copy;
+    return true;
 }
 
-static void port_out(uint16_t port, size_t size, uint32_t value) {
-    switch (size) {
-        case 1: {
-            outb(port, (uint8_t)value);
-            break;
-        }
-        case 2: {
-            outw(port, (uint16_t)value);
-            break;
-        }
-        default: {
-            outl(port, value);
-            break;
-        }
-    }
+static struct card *card_add(const struct pci_enum_function *f, unsigned int bar) {
+    struct card *card = kmalloc(sizeof(struct card));
+    card->f = f;
+    card->bar = bar;
+    card->registers = is_memory(&f->bars[bar]) ? f->bars[bar].base : 0;
+    card->next = cards;
+    cards = card;
+    return card;
 }
 
-static void window_access(
-    struct vcpu *v,
+static uint32_t config_size(const struct pci_enum_function *f) {
+    return f->pcie_cap != 0 ? PCI_CFG_SPACE_EXP_SIZE : PCI_CFG_SPACE_SIZE;
+}
+
+static void nvidia_window(
     void *ctx,
+    uint16_t base,
     uint16_t offset,
     size_t size,
     bool in,
     uint32_t *value
 ) {
-    (void)v;
-    struct window *w = ctx;
-    uint16_t port = (uint16_t)(w->port + offset);
-    bool live = !w->gated || ((w->master & w->enable) & 1) != 0;
-    if (live && offset == w->data_offset && size == 4 && w->open) {
-        if (in) {
-            port_in(port, size);
-            *value = pci_virt_config_read(w->addr, w->config, size);
-        } else {
-            pci_virt_config_write(w->addr, w->config, size, *value);
-        }
+    struct card *card = ctx;
+    bool data = (card->window_master & card->window_enable & 1) != 0
+             && offset >= NVIDIA_WINDOW_DATA;
+    uint32_t at = (card->window_address & ~(uint32_t)3) + (offset - (uint32_t)NVIDIA_WINDOW_DATA);
+    if (!in && data && registers_write(card, 0, at, size, *value)) {
         return;
     }
+    *value = io_native((uint16_t)(base + offset), size, in, *value);
     if (in) {
-        *value = port_in(port, size);
-        return;
-    }
-    port_out(port, size, *value);
-    if (w->gated && offset == NVIDIA_WINDOW_MASTER && size == 4) {
-        w->master = *value;
-    } else if (w->gated && offset == NVIDIA_WINDOW_ENABLE && size == 4) {
-        w->enable = *value;
-    } else if (live && offset == w->address_offset) {
-        w->open = false;
-        for (size_t i = 0; i < w->match_count && size == 4; i++) {
-            if ((*value & ~w->mask[i]) == w->match[i]) {
-                w->open = true;
-                w->config = *value & w->mask[i];
-                break;
-            }
+        if (data) {
+            *value = registers_read(card, 0, at, size, *value);
         }
-    }
-}
-
-static void window_add(
-    const struct pci_enum_function *f,
-    unsigned int bar,
-    uint16_t address,
-    uint16_t data,
-    uint16_t ports,
-    bool gated
-) {
-    const struct pci_enum_bar *b = &f->bars[bar];
-    if (b->kind != PCI_ENUM_BAR_IO || b->base == 0 || b->size < ports) {
         return;
     }
-    uint32_t config_mask = (f->pcie_cap != 0 ? PCI_CFG_SPACE_EXP_SIZE : PCI_CFG_SPACE_SIZE) - 1;
-    struct window *w = kmalloc(sizeof(struct window));
-    *w = (struct window){
-        .addr = f->addr,
-        .port = (uint16_t)b->base,
-        .address_offset = address,
-        .data_offset = data,
-        .gated = gated
-    };
-    if (gated) {
-        w->match[0] = NVIDIA_MIRROR_OLD;
-        w->mask[0] = PCI_CFG_SPACE_SIZE - 1;
-        w->match[1] = NVIDIA_MIRROR;
-        w->mask[1] = config_mask;
-        w->match_count = 2;
-    } else {
-        w->match[0] = ATI_MIRROR;
-        w->mask[0] = config_mask;
-        w->match_count = 1;
+    if (size == 4 && offset == NVIDIA_WINDOW_MASTER) {
+        card->window_master = *value;
+    } else if (size == 4 && offset == NVIDIA_WINDOW_ENABLE) {
+        card->window_enable = *value;
+    } else if (size == 4 && offset == NVIDIA_WINDOW_ADDRESS) {
+        card->window_address = *value;
     }
-    struct io_handler handler = {
-        .base = w->port, .count = ports, .access = window_access, .ctx = w
-    };
-    io_register(&handler);
 }
 
-static void nvidia_vga_access(
-    struct vcpu *v,
+// Follows a write to the CRTC's ports.
+static void crtc_follow(struct card *card, uint16_t port, size_t size, uint32_t value) {
+    if (port == CRTC_INDEX) {
+        card->crtc_index = (uint8_t)value;
+        port++;
+        size--;
+        value >>= 8;
+    }
+    if (port == CRTC_INDEX + 1 && size != 0 && card->crtc_index == NVIDIA_VGA_MODE) {
+        card->vga_mode = (uint8_t)value;
+    }
+}
+
+static bool nvidia_vga(struct card *card, uint16_t port, size_t size, bool in, uint32_t *value) {
+    if (port < NVIDIA_VGA_PORT || port > CRTC_INDEX + 1) {
+        return false;
+    }
+    uint32_t offset = port - (uint32_t)NVIDIA_VGA_PORT;
+    bool whole = offset + size <= 4;
+    bool data = whole
+             && (card->vga_mode == NVIDIA_VGA_DATA_WHOLE
+              || card->vga_mode == NVIDIA_VGA_DATA_PARTS);
+    uint32_t at = (card->vga_offset & ~(uint32_t)3) + offset;
+    if (in) {
+        *value = io_native(port, size, true, 0);
+        if (data) {
+            *value = registers_read(card, 0, at, size, *value);
+        }
+        return true;
+    }
+    if (data && registers_write(card, 0, at, size, *value)) {
+        return true;
+    }
+    if (whole && card->vga_mode == NVIDIA_VGA_OFFSET) {
+        uint32_t mask = low_bits(size) << (8 * offset);
+        card->vga_offset = (card->vga_offset & ~mask) | ((*value << (8 * offset)) & mask);
+    }
+    crtc_follow(card, port, size, *value);
+    io_native(port, size, false, *value);
+    return true;
+}
+
+static void nvidia_copy(struct card *card, uint32_t start, const struct pci_enum_function *f) {
+    uint32_t size = start == NVIDIA_COPY_NV04 ? PCI_CFG_SPACE_SIZE : config_size(f);
+    struct copy copy = { .start = start, .size = size, .f = f, .writable = true };
+    if (copy_add(card, copy)) {
+        pages_trap(card, start, size);
+    }
+}
+
+static void nvidia_add(const struct pci_enum_function *f) {
+    struct card *card = card_add(f, 0);
+    if (card->registers == 0) {
+        return;
+    }
+    nvidia_copy(card, NVIDIA_COPY_NV04, f);
+    nvidia_copy(card, NVIDIA_COPY_NV40, f);
+    pci_virt_trap_io(f->addr, NVIDIA_WINDOW_BAR, 0, NVIDIA_WINDOW_PORTS, nvidia_window, card);
+    card->vga = nvidia_vga;
+}
+
+static void ati_ports(
     void *ctx,
+    uint16_t base,
     uint16_t offset,
     size_t size,
     bool in,
     uint32_t *value
 ) {
-    (void)v;
-    struct nvidia_vga *n = ctx;
-    uint16_t port = (uint16_t)(NVIDIA_VGA_DATA + offset);
-    bool index = port >= NVIDIA_VGA_INDEX;
-    // The ports between the data and index pairs are no part of it.
-    if (port >= NVIDIA_VGA_DATA + 2 && port < NVIDIA_VGA_INDEX) {
-        if (in) {
-            *value = port_in(port, size);
-        } else {
-            port_out(port, size, *value);
-        }
+    struct card *card = ctx;
+    if (!in && registers_write(card, base, offset, size, *value)) {
         return;
     }
-    unsigned int was = n->state;
-    n->state = NVIDIA_VGA_NONE;
-    bool mirrored = (n->offset & ~(uint32_t)(PCI_CFG_SPACE_SIZE - 1)) == NVIDIA_MIRROR_OLD;
-    uint32_t config = n->offset & (PCI_CFG_SPACE_SIZE - 1);
+    *value = io_native((uint16_t)(base + offset), size, in, *value);
     if (in) {
-        *value = port_in(port, size);
-        if (!index && was == NVIDIA_VGA_READING && mirrored) {
-            *value = pci_virt_config_read(n->addr, config, size);
-        }
-        return;
+        *value = registers_read(card, base, offset, size, *value);
     }
-    if (index) {
-        if (*value == NVIDIA_VGA_SELECT && was == NVIDIA_VGA_NONE) {
-            n->state = NVIDIA_VGA_SELECTED;
-        } else if (*value == NVIDIA_VGA_READ && was == NVIDIA_VGA_WINDOW) {
-            n->state = NVIDIA_VGA_READING;
-        } else if (*value == NVIDIA_VGA_WRITE && was == NVIDIA_VGA_WINDOW) {
-            n->state = NVIDIA_VGA_WRITING;
-        }
-    } else if (was == NVIDIA_VGA_SELECTED) {
-        n->offset = *value;
-        n->state = NVIDIA_VGA_WINDOW;
-    } else if (was == NVIDIA_VGA_WRITING && mirrored) {
-        pci_virt_config_write(n->addr, config, size, *value);
-        return;
-    }
-    port_out(port, size, *value);
 }
 
-static void nvidia_vga_add(const struct pci_enum_function *f) {
-    struct nvidia_vga *n = kmalloc(sizeof(struct nvidia_vga));
-    *n = (struct nvidia_vga){ .addr = f->addr, .state = NVIDIA_VGA_NONE };
-    struct io_handler handler = {
-        .base = NVIDIA_VGA_DATA, .count = NVIDIA_VGA_INDEX + 2 - NVIDIA_VGA_DATA,
-        .access = nvidia_vga_access, .ctx = n
+static void ati_add(const struct pci_enum_function *f) {
+    bool bar_5 = is_memory(&f->bars[ATI_REGISTERS_BAR]);
+    struct card *card = card_add(f, bar_5 ? ATI_REGISTERS_BAR : ATI_REGISTERS_BAR_HD2000);
+    card->windows[card->window_count++] = (struct window){
+        .address_at = ATI_MM_INDEX, .data_at = ATI_MM_DATA
     };
-    io_register(&handler);
+    struct copy copy = {
+        .start = ATI_COPY_4000, .size = config_size(f), .f = f, .selected = true
+    };
+    if (copy_add(card, copy) && registers_map(card, ATI_MM_CFGREGS_CNTL, 4)) {
+        pages_trap(card, ATI_COPY_4000, copy.size);
+        pages_trap(card, 0, PAGE_SIZE);
+        pci_virt_trap_io(f->addr, ATI_IO_BAR, 0, ATI_MM_DATA + 4, ati_ports, card);
+    }
 }
 
 static uint64_t rtl8168_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
@@ -450,43 +622,65 @@ static void rtl8168_add(const struct pci_enum_function *f) {
     }
 }
 
-void pci_quirks_init(void) {
-    const struct pci_enum_topology *t = pci_enum_topology();
-    const struct handoff_video *video = &core_handoff->video;
-    for (size_t i = 0; t != NULL && i < t->function_count; i++) {
-        const struct pci_enum_function *f = &t->functions[i];
-        // The GPU whose VBIOS runs is the one with the VGA ports, which its
-        // VBIOS reaches the copies through.
-        bool vga = video->vbios_present
-                && video->vbios_trusted
-                && f->addr.segment == video->vga_device.segment
-                && f->addr.bus == video->vga_device.bus
-                && (uint32_t)(f->addr.device << 3 | f->addr.function) == video->vga_device.devfn;
-        uint32_t config_size = f->pcie_cap != 0 ? PCI_CFG_SPACE_EXP_SIZE : PCI_CFG_SPACE_SIZE;
-        if (f->vendor_id == PCI_VENDOR_ID_NVIDIA && f->base_class == PCI_BASE_CLASS_DISPLAY) {
-            mirror_add(f, 0, NVIDIA_MIRROR, config_size, true);
-            if (vga) {
-                mirror_add(f, 0, NVIDIA_MIRROR_OLD, PCI_CFG_SPACE_SIZE, true);
-                window_add(
-                    f, NVIDIA_WINDOW_BAR, NVIDIA_WINDOW_ADDRESS, NVIDIA_WINDOW_DATA,
-                    NVIDIA_WINDOW_PORTS, true
-                );
-                nvidia_vga_add(f);
-            }
-        } else if (f->vendor_id == PCI_VENDOR_ID_ATI && f->base_class == PCI_BASE_CLASS_DISPLAY
-                && vga) {
-            // Where the registers are in BAR 5, BAR 2 holds doorbells instead.
-            const struct pci_enum_bar *registers = &f->bars[5];
-            if (f->bars[ATI_REGISTERS_BAR].kind == PCI_ENUM_BAR_MEM64
-             && registers->kind != PCI_ENUM_BAR_MEM32
-             && registers->kind != PCI_ENUM_BAR_MEM64) {
-                mirror_add(f, ATI_REGISTERS_BAR, ATI_MIRROR, PCI_CFG_SPACE_SIZE, false);
-            }
-            window_add(
-                f, ATI_WINDOW_BAR, ATI_WINDOW_ADDRESS, ATI_WINDOW_DATA, ATI_WINDOW_PORTS, false
-            );
-        } else if (f->vendor_id == PCI_VENDOR_ID_REALTEK && f->device_id == RTL8168_DEVICE_ID) {
-            rtl8168_add(f);
+bool pci_quirks_vga(uint16_t port, size_t size, bool in, uint32_t *value) {
+    const struct pci_enum_function *f = pci_virt_vga_ports();
+    for (struct card *card = cards; f != NULL && card != NULL; card = card->next) {
+        if (card->f == f) {
+            return card->vga != NULL && card->vga(card, port, size, in, value);
         }
     }
+    return false;
+}
+
+static void vga_access(
+    struct vcpu *v,
+    void *ctx,
+    uint16_t offset,
+    size_t size,
+    bool in,
+    uint32_t *value
+) {
+    (void)v;
+    (void)ctx;
+    uint16_t port = (uint16_t)(NVIDIA_VGA_PORT + offset);
+    if (!pci_quirks_vga(port, size, in, value)) {
+        *value = io_native(port, size, in, *value);
+    }
+}
+
+void pci_quirks_init(void) {
+    const struct pci_enum_topology *t = pci_enum_topology();
+    bool vga = false;
+    for (size_t i = 0; t != NULL && i < t->function_count; i++) {
+        const struct pci_enum_function *f = &t->functions[i];
+        if (f->vendor_id == PCI_VENDOR_ID_REALTEK && f->device_id == RTL8168_DEVICE_ID) {
+            rtl8168_add(f);
+        }
+        if (f->base_class != PCI_BASE_CLASS_DISPLAY) {
+            continue;
+        }
+        switch (f->vendor_id) {
+            case PCI_VENDOR_ID_NVIDIA: {
+                nvidia_add(f);
+                vga = true;
+                break;
+            }
+            case PCI_VENDOR_ID_ATI: {
+                ati_add(f);
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+    }
+    // The emulated VGA has the ports where there is one.
+    if (vga && !vga_emulated()) {
+        struct io_handler handler = {
+            .base = NVIDIA_VGA_PORT, .count = CRTC_INDEX + 2 - NVIDIA_VGA_PORT,
+            .access = vga_access
+        };
+        io_register(&handler);
+    }
+    pci_virt_vga_route();
 }

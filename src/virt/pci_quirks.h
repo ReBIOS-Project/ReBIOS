@@ -18,11 +18,20 @@
 #ifndef VIRT__PCI_QUIRKS_H
 #define VIRT__PCI_QUIRKS_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 // Takes over the other ways some devices give their configuration space and
 // MSI-X table, so that the guest finds there what the configuration ports and
-// the table show it: NVIDIA's and AMD's GPUs' copies of their configuration
-// space, which hold the host's BAR addresses, and the RTL8168's window onto
-// its MSI-X table. Needs pci_virt_init() and vga_init().
+// the table show it: the copies of it among the registers of NVIDIA's and
+// AMD's GPUs, and the RTL8168's window onto its MSI-X table. Of every such
+// device, whether or not its VBIOS runs. Needs pci_virt_init() and vga_init().
 void pci_quirks_init(void);
+
+// Carries out the guest's access to legacy VGA ports that reach a device's own
+// VGA, where that tells of its configuration space there: false where it does
+// not, the access being the caller's to make. value is in and out.
+bool pci_quirks_vga(uint16_t port, size_t size, bool in, uint32_t *value);
 
 #endif

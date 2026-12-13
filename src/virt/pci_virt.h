@@ -115,9 +115,11 @@ bool pci_virt_trap_io(
 // take the other vCPUs out of the guest.
 void pci_virt_watch(struct pci_cfg_addr addr, void (*seen)(void));
 
-// What the guest reads from the function's configuration space at offset, or
-// writes there, as through its configuration ports, for a device's own copies
-// of its configuration space. After pci_virt_init().
+// For a device's own copies of its configuration space: whether any of the
+// size bytes at offset is of a register that the guest has its own of, the
+// others being the device's, and what the guest reads from those bytes, or
+// writes there, as through its configuration ports. After pci_virt_init().
+bool pci_virt_config_kept(struct pci_cfg_addr addr, uint32_t offset, size_t size);
 uint32_t pci_virt_config_read(struct pci_cfg_addr addr, uint32_t offset, size_t size);
 void pci_virt_config_write(struct pci_cfg_addr addr, uint32_t offset, size_t size, uint32_t value);
 
