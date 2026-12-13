@@ -3162,6 +3162,20 @@ bool pci_virt_trap_io(
     return true;
 }
 
+bool pci_virt_vf(struct pci_cfg_addr pf, size_t n, struct pci_cfg_addr *vf) {
+    spinlock_acquire(&virt.lock);
+    const struct vfunction *p = vfunction_find(pf);
+    bool enabled = p != NULL && p->iov != NULL && n < p->iov->count;
+    if (enabled) {
+        uint16_t rid = (uint16_t)(requester(p->f) + p->iov->offset + n * p->iov->stride);
+        *vf = (struct pci_cfg_addr){
+            pf.segment, (uint8_t)(rid >> 8), (uint8_t)(rid >> 3 & 0x1f), (uint8_t)(rid & 7)
+        };
+    }
+    spinlock_release(&virt.lock);
+    return enabled;
+}
+
 const struct pci_enum_function *pci_virt_vga_ports(void) {
     return atomic_load_explicit(&virt.vga_ports, memory_order_relaxed);
 }
@@ -3190,6 +3204,9 @@ static bool function_keeps(struct vfunction *vf, uint32_t offset, size_t size) {
 bool pci_virt_config_kept(struct pci_cfg_addr addr, uint32_t offset, size_t size) {
     spinlock_acquire(&virt.lock);
     struct vfunction *vf = vfunction_find(addr);
+    if (vf == NULL && virt.pf_count != 0) {
+        vf = vf_find(addr);
+    }
     bool kept = vf != NULL && function_keeps(vf, offset, size);
     spinlock_release(&virt.lock);
     return kept;

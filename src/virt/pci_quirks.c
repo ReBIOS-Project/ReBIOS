@@ -74,8 +74,9 @@
 // drivers/gpu/drm/amd/include/asic_reg/bif/bif_5_0_sh_mask.h). From Vega on
 // they are in the space that PCIE_INDEX and PCIE_DATA, and PCIE_INDEX2 and
 // PCIE_DATA2, reach, and take writes: each function's 1000h after the last
-// one's from 10140000h on, and at 10100000h that of the bridge above them
-// (amdgpu's drivers/gpu/drm/amd/amdgpu/nbio_v7_4.c and
+// one's from 10140000h on, at 10100000h that of the bridge above them, and
+// from 10160000h on those of function 0's VFs, up to 16 (amdgpu's
+// drivers/gpu/drm/amd/amdgpu/nbio_v7_4.c and
 // drivers/gpu/drm/amd/include/asic_reg/nbio/nbio_4_3_0_offset.h).
 #define ATI_COPY_F00 0xf00
 #define ATI_COPY_4000 0x4000
@@ -85,6 +86,8 @@
 #define ATI_COPY_PCIE 0x10140000
 #define ATI_COPY_PCIE_STEP 0x1000
 #define ATI_COPY_PCIE_BRIDGE 0x10100000
+#define ATI_COPY_PCIE_VF 0x10160000
+#define ATI_COPY_PCIE_VFS 16
 #define ATI_MM_CFGREGS_CNTL 0x544c
 #define ATI_MM_CFG_FUNC_SEL ((uint32_t)0x7)
 #define ATI_MM_WR_TO_CFG_EN ((uint32_t)0x8)
@@ -173,12 +176,14 @@
 #define COPY_ABSENT 1
 #define COPY_PRESENT 2
 
-// A copy of f's configuration space on a card.
+// A copy of f's configuration space on a card, or of its VF vf - 1 where vf is
+// not 0.
 struct copy {
     int space;
     uint32_t start;
     uint32_t size;
     const struct pci_enum_function *f;
+    size_t vf;
     bool writable;
     // MM_CFGREGS_CNTL gives its function, and whether it takes writes.
     bool selected;
@@ -315,20 +320,35 @@ static bool copy_there(
     struct copy *c
 ) {
     int state = atomic_load_explicit(&c->state, memory_order_relaxed);
-    if (state == COPY_UNKNOWN) {
+    if (state != COPY_UNKNOWN) {
+        return state == COPY_PRESENT;
+    }
+    struct pci_cfg_addr of = c->f->addr;
+    if (c->vf != 0) {
+        // A VF's IDs read as all ones (Single Root I/O Virtualization and
+        // Sharing Specification 1.1, 3.4.1.1 and 3.4.1.2), so its revision and
+        // class tell it, once it is there.
+        if (!pci_virt_vf(c->f->addr, c->vf - 1, &of)) {
+            return false;
+        }
+        uint32_t class = card_look(card, port, w, c->start + PCI_CLASS_REVISION);
+        state = class == pci_virt_config_read(of, PCI_CLASS_REVISION, 4)
+              ? COPY_PRESENT
+              : COPY_ABSENT;
+    } else {
         uint32_t ids = card_look(card, port, w, c->start);
         if (ids == UINT32_MAX) {
             return false;
         }
         state = (ids & 0xffff) == c->f->vendor_id ? COPY_PRESENT : COPY_ABSENT;
-        atomic_store_explicit(&c->state, state, memory_order_relaxed);
-        if (state == COPY_PRESENT) {
-            printf(
-                "PCI " PCI_CFG_ADDR_FMT ": the copy of " PCI_CFG_ADDR_FMT "'s configuration space "
-                "at %#x of its registers is the guest's\n",
-                PCI_CFG_ADDR_ARGS(card->f->addr), PCI_CFG_ADDR_ARGS(c->f->addr), c->start
-            );
-        }
+    }
+    atomic_store_explicit(&c->state, state, memory_order_relaxed);
+    if (state == COPY_PRESENT) {
+        printf(
+            "PCI " PCI_CFG_ADDR_FMT ": the copy of " PCI_CFG_ADDR_FMT "'s configuration space at "
+            "%#x of its registers is the guest's\n",
+            PCI_CFG_ADDR_ARGS(card->f->addr), PCI_CFG_ADDR_ARGS(of), c->start
+        );
     }
     return state == COPY_PRESENT;
 }
@@ -344,22 +364,23 @@ static struct copy *copy_at(const struct card *card, const struct place *p, size
 }
 
 // The function whose configuration space the copy is of, and whether the copy
-// takes writes.
-static struct pci_cfg_addr copy_of(
+// takes writes: false where there is none, as a VF that is not enabled.
+static bool copy_of(
     const struct card *card,
     uint16_t port,
     const struct window *w,
     const struct copy *c,
+    struct pci_cfg_addr *addr,
     bool *writable
 ) {
-    struct pci_cfg_addr addr = c->f->addr;
+    *addr = c->f->addr;
     *writable = c->writable;
     if (c->selected) {
         uint32_t control = card_look(card, port, w, ATI_MM_CFGREGS_CNTL);
-        addr.function = (uint8_t)(control & ATI_MM_CFG_FUNC_SEL);
+        addr->function = (uint8_t)(control & ATI_MM_CFG_FUNC_SEL);
         *writable = (control & ATI_MM_WR_TO_CFG_EN) != 0;
     }
-    return addr;
+    return c->vf == 0 || pci_virt_vf(c->f->addr, c->vf - 1, addr);
 }
 
 static const struct held *held_at(const struct card *card, const struct place *p) {
@@ -423,9 +444,10 @@ static uint32_t registers_read(
 ) {
     struct place p = place_of(card, at, size);
     struct copy *c = copy_at(card, &p, size);
-    if (c != NULL && copy_there(card, port, p.window, c)) {
-        bool writable;
-        struct pci_cfg_addr addr = copy_of(card, port, p.window, c, &writable);
+    struct pci_cfg_addr addr;
+    bool writable;
+    if (c != NULL && copy_there(card, port, p.window, c)
+     && copy_of(card, port, p.window, c, &addr, &writable)) {
         uint32_t offset = p.at - c->start;
         return pci_virt_config_kept(addr, offset, size)
              ? pci_virt_config_read(addr, offset, size)
@@ -461,9 +483,10 @@ static bool registers_write(
         }
     }
     struct copy *c = copy_at(card, &p, size);
-    if (c != NULL && copy_there(card, port, p.window, c)) {
-        bool writable;
-        struct pci_cfg_addr addr = copy_of(card, port, p.window, c, &writable);
+    struct pci_cfg_addr addr;
+    bool writable;
+    if (c != NULL && copy_there(card, port, p.window, c)
+     && copy_of(card, port, p.window, c, &addr, &writable)) {
         uint32_t offset = p.at - c->start;
         if (!pci_virt_config_kept(addr, offset, size)) {
             return false;
@@ -849,6 +872,13 @@ static void ati_copies(struct card *card) {
         copy = (struct copy){
             .space = SPACE_PCIE, .start = ATI_COPY_PCIE_BRIDGE, .size = config_size(f->parent),
             .f = f->parent, .writable = true
+        };
+        copy_add(card, copy);
+    }
+    for (size_t n = 0; n < f->total_vfs && n < ATI_COPY_PCIE_VFS; n++) {
+        copy = (struct copy){
+            .space = SPACE_PCIE, .start = ATI_COPY_PCIE_VF + (uint32_t)n * ATI_COPY_PCIE_STEP,
+            .size = PCI_CFG_SPACE_EXP_SIZE, .f = f, .vf = n + 1, .writable = true
         };
         copy_add(card, copy);
     }

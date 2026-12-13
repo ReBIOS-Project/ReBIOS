@@ -122,6 +122,9 @@ void pci_virt_watch(struct pci_cfg_addr addr, void (*seen)(void));
 bool pci_virt_config_kept(struct pci_cfg_addr addr, uint32_t offset, size_t size);
 uint32_t pci_virt_config_read(struct pci_cfg_addr addr, uint32_t offset, size_t size);
 void pci_virt_config_write(struct pci_cfg_addr addr, uint32_t offset, size_t size, uint32_t value);
+// The address of the physical function's VF n, false where the guest has no
+// such VF enabled, for its copies. After pci_virt_init().
+bool pci_virt_vf(struct pci_cfg_addr pf, size_t n, struct pci_cfg_addr *vf);
 
 // What the guest reads from the function's MSI-X table at offset from its
 // start, or writes there, as through the table itself, for a device's other
