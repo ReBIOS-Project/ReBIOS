@@ -24,8 +24,8 @@
 
 // Takes over the other ways some devices give their configuration space and
 // MSI-X table, so that the guest finds there what the configuration ports and
-// the table show it: the copies of it among the registers of NVIDIA's and
-// AMD's GPUs, what AMD's tell of their BARs' addresses besides, and the
+// the table show it: the copies of it among the registers of NVIDIA's, AMD's,
+// and S3's GPUs, what these tell of their BARs' addresses besides, and the
 // RTL8168's window onto its MSI-X table. Of every such device, whether or not
 // its VBIOS runs. Needs pci_virt_init() and vga_init().
 void pci_quirks_init(void);

@@ -146,6 +146,7 @@
 #define PCI_VENDOR_ID_REALTEK 0x10ec
 #define PCI_VENDOR_ID_ATI 0x1002
 #define PCI_VENDOR_ID_NVIDIA 0x10de
+#define PCI_VENDOR_ID_S3 0x5333
 #define PCI_VENDOR_ID_INTEL 0x8086
 
 // An IDE function's Programming Interface bits that put its channels in native

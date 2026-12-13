@@ -126,6 +126,19 @@
 #define MACH64_LOCATION ((uint32_t)0x3ff0)
 #define MACH64_LOCATION_SHIFT 18
 
+// S3's GPUs hold the linear address window's BAR in CR59h, bits 31-24, and
+// CR5Ah, bits 23-16, too: what is written to one of the registers is written
+// to the other. Their registers are in a memory BAR as well, a copy of their
+// configuration space first, then the VGA's at their ports (ViRGE Integrated
+// 3D Accelerator, DB019-B, Linear Address Window Position Registers, Base
+// Address 0, and Table 15-1): 16 MiB into BAR 0, or from the Savage4 on, at
+// its start (Linux 7.3.8's drivers/video/fbdev/savage/savagefb.h).
+#define S3_LINEAR_HIGH 0x59
+#define S3_LINEAR_LOW 0x5a
+#define S3_COPY 0x1008000
+#define S3_COPY_SAVAGE4 0x8000
+#define S3_COPY_SIZE 0x44
+
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
 // writes the MSI-X table: the data at ERIDR, then the address at ERIAR with
 // ERIAR_MSIX as its type and ERIAR_FLAG to write, which reads back flipped
@@ -141,7 +154,8 @@
 #define RTL8168_ERIAR_MSIX ((uint32_t)0x00010000)
 #define RTL8168_ERIAR_OFFSET ((uint32_t)0x00000fff)
 
-// The VGA's CRTC index port, with its data port after it.
+// The VGA's CRTC index ports, each with its data port after it.
+#define CRTC_INDEX_MONO 0x3b4
 #define CRTC_INDEX 0x3d4
 
 // Which of a card's address spaces something is in: its registers, or what
@@ -847,6 +861,157 @@ static void ati_add(const struct pci_enum_function *f) {
     pages_trap(card, 0, PAGE_SIZE, &pages_ops);
 }
 
+static bool is_crtc(uint64_t port) {
+    return (port & ~(uint64_t)1) == CRTC_INDEX_MONO || (port & ~(uint64_t)1) == CRTC_INDEX;
+}
+
+// The VGA's registers of an S3 GPU, at their ports where memory is 0, else
+// from there on.
+static uint8_t s3_in(uintptr_t memory, uint16_t port) {
+    return memory == 0 ? inb(port) : (uint8_t)mmio_read_host(memory + port, 1);
+}
+
+static void s3_out(uintptr_t memory, uint16_t port, uint8_t value) {
+    if (memory == 0) {
+        outb(port, value);
+    } else {
+        mmio_write_host(memory + port, 1, value);
+    }
+}
+
+// The bits of a BAR's address that the CRTC register the index is at holds, at
+// shift from its bit 0, as held shows: 0 for none, as for other registers.
+static uint32_t s3_linear(
+    const struct card *card,
+    uint8_t held,
+    unsigned int *shift,
+    unsigned int *bar
+) {
+    if (card->crtc_index != S3_LINEAR_HIGH && card->crtc_index != S3_LINEAR_LOW) {
+        return 0;
+    }
+    *shift = card->crtc_index == S3_LINEAR_HIGH ? 24 : 16;
+    for (*bar = 0; *bar < 2; (*bar)++) {
+        const struct pci_enum_bar *b = &card->f->bars[*bar];
+        uint32_t bits = ((uint32_t)0xff << *shift) & ~((uint32_t)b->size - 1);
+        if (is_memory(b) && bits != 0
+         && (((uint32_t)held << *shift) & bits) == ((uint32_t)b->base & bits)) {
+            return bits;
+        }
+    }
+    return 0;
+}
+
+static uint8_t s3_crtc_read(struct card *card, uintptr_t memory, uint16_t port) {
+    uint8_t value = s3_in(memory, port);
+    unsigned int shift = 0;
+    unsigned int bar = 0;
+    uint32_t bits = (port & 1) != 0 ? s3_linear(card, value, &shift, &bar) : 0;
+    if (bits == 0) {
+        return value;
+    }
+    uint32_t base = (uint32_t)guest_bar(card->f, bar);
+    return (uint8_t)((((uint32_t)value << shift & ~bits) | (base & bits)) >> shift);
+}
+
+// The card keeps the host's address, and the guest's BAR takes the guest's.
+static void s3_crtc_write(struct card *card, uintptr_t memory, uint16_t port, uint8_t value) {
+    if ((port & 1) == 0) {
+        card->crtc_index = value;
+        s3_out(memory, port, value);
+        return;
+    }
+    uint8_t held = s3_in(memory, port);
+    unsigned int shift = 0;
+    unsigned int bar = 0;
+    uint32_t bits = s3_linear(card, held, &shift, &bar);
+    if (bits != 0) {
+        uint32_t base = (uint32_t)guest_bar(card->f, bar);
+        uint32_t moved = (base & ~bits) | (((uint32_t)value << shift) & bits);
+        if (moved != base) {
+            pci_virt_config_write(card->f->addr, PCI_BASE_ADDRESS_0 + 4 * bar, 4, moved);
+        }
+        uint32_t kept = ((uint32_t)value << shift & ~bits) | ((uint32_t)held << shift & bits);
+        value = (uint8_t)(kept >> shift);
+    }
+    s3_out(memory, port, value);
+}
+
+// Carries out an access that has one of the CRTC's ports among its bytes:
+// false for others.
+static bool s3_access(
+    struct card *card,
+    uintptr_t memory,
+    uint16_t port,
+    size_t size,
+    bool in,
+    uint64_t *value
+) {
+    if (!is_crtc(port) && !is_crtc(port + size - 1)) {
+        return false;
+    }
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < size; i++) {
+        uint16_t p = (uint16_t)(port + i);
+        uint8_t byte = (uint8_t)(*value >> (8 * i));
+        if (in) {
+            byte = is_crtc(p) ? s3_crtc_read(card, memory, p) : s3_in(memory, p);
+            bytes |= (uint64_t)byte << (8 * i);
+        } else if (is_crtc(p)) {
+            s3_crtc_write(card, memory, p, byte);
+        } else {
+            s3_out(memory, p, byte);
+        }
+    }
+    if (in) {
+        *value = bytes;
+    }
+    return true;
+}
+
+static bool s3_vga(struct card *card, uint16_t port, size_t size, bool in, uint32_t *value) {
+    uint64_t wide = *value;
+    bool done = s3_access(card, 0, port, size, in, &wide);
+    *value = (uint32_t)wide;
+    return done;
+}
+
+static uint64_t s3_page_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
+    const struct pages *p = ctx;
+    uintptr_t memory = p->card->registers + p->start;
+    uint64_t value = 0;
+    return s3_access(p->card, memory, (uint16_t)offset, size, true, &value)
+         ? value
+         : pages_read(v, ctx, offset, size);
+}
+
+static void s3_page_write(
+    struct vcpu *v,
+    void *ctx,
+    uint64_t offset,
+    size_t size,
+    uint64_t value
+) {
+    const struct pages *p = ctx;
+    uintptr_t memory = p->card->registers + p->start;
+    if (!s3_access(p->card, memory, (uint16_t)offset, size, false, &value)) {
+        pages_write(v, ctx, offset, size, value);
+    }
+}
+
+static const struct mmio_ops s3_page_ops = { .read = s3_page_read, .write = s3_page_write };
+
+static void s3_add(const struct pci_enum_function *f) {
+    struct card *card = card_add(f, 0);
+    card->vga = s3_vga;
+    // BAR 0 is the framebuffer too where it is the only one.
+    uint32_t start = is_memory(&f->bars[1]) ? S3_COPY_SAVAGE4 : S3_COPY;
+    struct copy copy = { .start = start, .size = S3_COPY_SIZE, .f = f, .writable = true };
+    if (copy_add(card, copy)) {
+        pages_trap(card, start, PAGE_SIZE, &s3_page_ops);
+    }
+}
+
 static uint64_t rtl8168_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
     (void)v;
     const struct rtl8168 *r = ctx;
@@ -926,11 +1091,17 @@ static void vga_access(
     uint32_t *value
 ) {
     (void)v;
-    (void)ctx;
-    uint16_t port = (uint16_t)(NVIDIA_VGA_PORT + offset);
+    uint16_t port = (uint16_t)((uintptr_t)ctx + offset);
     if (!pci_quirks_vga(port, size, in, value)) {
         *value = io_native(port, size, in, *value);
     }
+}
+
+static void vga_ports(uint16_t base, size_t count) {
+    struct io_handler handler = {
+        .base = base, .count = count, .access = vga_access, .ctx = (void *)(uintptr_t)base
+    };
+    io_register(&handler);
 }
 
 void pci_quirks_init(void) {
@@ -954,6 +1125,11 @@ void pci_quirks_init(void) {
                 ati_add(f);
                 break;
             }
+            case PCI_VENDOR_ID_S3: {
+                s3_add(f);
+                vga = true;
+                break;
+            }
             default: {
                 break;
             }
@@ -961,11 +1137,8 @@ void pci_quirks_init(void) {
     }
     // The emulated VGA has the ports where there is one.
     if (vga && !vga_emulated()) {
-        struct io_handler handler = {
-            .base = NVIDIA_VGA_PORT, .count = CRTC_INDEX + 2 - NVIDIA_VGA_PORT,
-            .access = vga_access
-        };
-        io_register(&handler);
+        vga_ports(CRTC_INDEX_MONO, 2);
+        vga_ports(NVIDIA_VGA_PORT, CRTC_INDEX + 2 - NVIDIA_VGA_PORT);
     }
     pci_virt_vga_route();
 }
