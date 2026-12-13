@@ -147,6 +147,17 @@
 // its start (Linux 7.3.8's drivers/video/fbdev/savage/savagefb.h).
 #define S3_LINEAR_HIGH 0x59
 #define S3_LINEAR_LOW 0x5a
+// CR53's MMIO SELECT of 10b or 11b puts the ViRGE's registers from 8000h on at
+// A8000h, or at B8000h with its MMIO WIN set (DB019-B, 15.1.1 and Extended
+// Memory Control 1 Register (CR53)), but the Trio64V+'s only from 8100h on
+// (Trio64V+ Integrated Graphics/Video Accelerator, DB018-A, 15.3.1).
+#define S3_MEMORY_CONTROL 0x53
+#define S3_MMIO_SELECT ((uint8_t)0x18)
+#define S3_MMIO_OLD ((uint8_t)0x10)
+#define S3_MMIO_WINDOW ((uint8_t)0x20)
+#define S3_OLD_MMIO 0xa8000
+#define S3_OLD_MMIO_HIGH 0xb8000
+#define S3_OLD_MMIO_REGISTERS 0x8000
 #define S3_COPY 0x1008000
 #define S3_COPY_SAVAGE4 0x8000
 #define S3_COPY_SIZE 0x44
@@ -246,6 +257,8 @@ struct card {
     // The page of the legacy VGA window that its registers take while the
     // window reaches it, 0 for none, and what an access there does.
     uint64_t window;
+    // Whether a copy of its configuration space shows there, as COPY_*.
+    _Atomic(int) window_copy;
     uint64_t (*window_access)(
         struct card *card,
         uint64_t offset,
@@ -1138,6 +1151,20 @@ static uint8_t s3_crtc_read(struct card *card, uintptr_t memory, uint16_t port) 
     return (uint8_t)((((uint32_t)value << shift & ~bits) | (base & bits)) >> shift);
 }
 
+// Its registers in the legacy VGA window, as CR53 has them, unless the copy of
+// its configuration space turned out not to show there.
+static void s3_follow(struct card *card, uint8_t control) {
+    if (card->window_access == NULL) {
+        return;
+    }
+    uint64_t page = 0;
+    bool absent = atomic_load_explicit(&card->window_copy, memory_order_relaxed) == COPY_ABSENT;
+    if ((control & S3_MMIO_OLD) != 0 && !absent) {
+        page = (control & S3_MMIO_WINDOW) != 0 ? S3_OLD_MMIO_HIGH : S3_OLD_MMIO;
+    }
+    window_take(card, page);
+}
+
 // The card keeps the host's address, and the guest's BAR takes the guest's.
 static void s3_crtc_write(struct card *card, uintptr_t memory, uint16_t port, uint8_t value) {
     if ((port & 1) == 0) {
@@ -1159,6 +1186,10 @@ static void s3_crtc_write(struct card *card, uintptr_t memory, uint16_t port, ui
         value = (uint8_t)(kept >> shift);
     }
     s3_out(memory, port, value);
+    // As the card took it: CR53 is locked without CR38h and CR39h.
+    if (card->crtc_index == S3_MEMORY_CONTROL) {
+        s3_follow(card, s3_in(memory, port));
+    }
 }
 
 // Carries out an access that has one of the CRTC's ports among its bytes:
@@ -1224,6 +1255,67 @@ static void s3_page_write(
 }
 
 static const struct mmio_ops s3_page_ops = { .read = s3_page_read, .write = s3_page_write };
+
+// Its registers from 8000h on in the legacy VGA window, the copy of the
+// configuration space first, where the window reaches the card: a card that
+// has no copy there gives the page back to the card, its other registers there
+// not to exit.
+static uint64_t s3_window(
+    struct card *card,
+    uint64_t offset,
+    size_t size,
+    bool write,
+    uint64_t value
+) {
+    int state = atomic_load_explicit(&card->window_copy, memory_order_relaxed);
+    if (state == COPY_UNKNOWN) {
+        uint32_t ids = (uint32_t)mmio_read_host(card->window, 4);
+        uint32_t own = (uint32_t)card->f->device_id << 16 | card->f->vendor_id;
+        if (ids != UINT32_MAX) {
+            state = ids == own ? COPY_PRESENT : COPY_ABSENT;
+        }
+        atomic_store_explicit(&card->window_copy, state, memory_order_relaxed);
+        if (state == COPY_ABSENT) {
+            printf(
+                "PCI " PCI_CFG_ADDR_FMT ": no copy of its configuration space among its "
+                "registers at %#llx, which are the card's\n",
+                PCI_CFG_ADDR_ARGS(card->f->addr), (unsigned long long)card->window
+            );
+        }
+    }
+    if (state != COPY_PRESENT) {
+        uintptr_t host = card->window + offset;
+        if (state == COPY_ABSENT) {
+            window_take(card, 0);
+        }
+        if (write) {
+            mmio_write_host(host, size, value);
+            return 0;
+        }
+        return mmio_read_host(host, size);
+    }
+    if (s3_access(card, card->window, (uint16_t)offset, size, !write, &value)) {
+        return value;
+    }
+    uint64_t given = 0;
+    for (size_t done = 0, part; done < size; done += part) {
+        part = dword_part(offset, size, done);
+        uint32_t at = (uint32_t)(offset + done);
+        uintptr_t host = card->window + at;
+        uint32_t bytes = (uint32_t)(value >> (8 * done)) & low_bits(part);
+        bool kept = at < S3_COPY_SIZE && pci_virt_config_kept(card->f->addr, at, part);
+        if (write && kept) {
+            pci_virt_config_write(card->f->addr, at, part, bytes);
+        } else if (write) {
+            mmio_write_host(host, part, bytes);
+        } else if (kept) {
+            given |= (uint64_t)pci_virt_config_read(card->f->addr, at, part) << (8 * done);
+        } else {
+            given |= mmio_read_host(host, part) << (8 * done);
+        }
+    }
+    return given;
+}
 
 // CR54's swap, through the registers in memory.
 static uint8_t s3_byte_swap(const struct pages *p) {
@@ -1342,6 +1434,16 @@ static void s3_add(const struct pci_enum_function *f) {
         return;
     }
     pages_trap(card, start, PAGE_SIZE, &s3_page_ops);
+    if (start == S3_COPY && card->copies[0].state == COPY_PRESENT) {
+        card->window_access = s3_window;
+        mm_map_device(S3_OLD_MMIO, PAGE_SIZE);
+        mm_map_device(S3_OLD_MMIO_HIGH, PAGE_SIZE);
+        uintptr_t memory = card->registers + start;
+        uint8_t index = s3_in(memory, CRTC_INDEX);
+        s3_out(memory, CRTC_INDEX, S3_MEMORY_CONTROL);
+        s3_follow(card, s3_in(memory, CRTC_INDEX + 1));
+        s3_out(memory, CRTC_INDEX, index);
+    }
     // The page there stands for the one at start, its bytes in another order.
     if (start == S3_COPY && registers_map(card, start + S3_BIG_ENDIAN, PAGE_SIZE)) {
         struct pages *p = kmalloc(sizeof(struct pages));
