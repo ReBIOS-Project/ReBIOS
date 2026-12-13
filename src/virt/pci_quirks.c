@@ -102,6 +102,16 @@
 #define ATI_REGISTERS_BAR_OLD 2
 #define ATI_REGISTERS_BAR 5
 
+// Some of their registers give a BAR's address, read-only, or one in the BAR,
+// as a second aperture is in its second half: these up to the X1900
+// (RRG-G04500-C rev. 1.01, CONFIG_APER_0_BASE, CONFIG_APER_1_BASE, and
+// CONFIG_REG_1_BASE), and CONFIG_F0_BASE from the HD 2000 on (M76 Register
+// Reference Guide, 42590 rev. 1.01o).
+#define ATI_CONFIG_APER_0_BASE 0x100
+#define ATI_CONFIG_APER_1_BASE 0x104
+#define ATI_CONFIG_REG_1_BASE 0x10c
+#define ATI_CONFIG_F0_BASE 0x542c
+
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
 // writes the MSI-X table: the data at ERIDR, then the address at ERIAR with
 // ERIAR_MSIX as its type and ERIAR_FLAG to write, which reads back flipped
@@ -142,6 +152,12 @@ struct copy {
     _Atomic(int) state;
 };
 
+// A register that gives an address in a memory BAR.
+struct held {
+    uint32_t at;
+    unsigned int bar;
+};
+
 // An address register, what the guest last wrote there, and its data register.
 struct window {
     int space;
@@ -163,6 +179,8 @@ struct card {
     size_t copy_capacity;
     struct window windows[CARD_WINDOWS];
     size_t window_count;
+    const struct held *held;
+    size_t held_count;
     // Carries out an access to the VGA ports while they are the card's: false
     // for ports that tell nothing of its configuration space. NULL for none.
     bool (*vga)(struct card *card, uint16_t port, size_t size, bool in, uint32_t *value);
@@ -205,6 +223,16 @@ static uint32_t low_bits(size_t size) {
 
 static bool is_memory(const struct pci_enum_bar *b) {
     return (b->kind == PCI_ENUM_BAR_MEM32 || b->kind == PCI_ENUM_BAR_MEM64) && b->base != 0;
+}
+
+// A memory BAR's address as the guest has it.
+static uint64_t guest_bar(const struct pci_enum_function *f, unsigned int bar) {
+    uint32_t reg = PCI_BASE_ADDRESS_0 + 4 * bar;
+    uint64_t base = pci_virt_config_read(f->addr, reg, 4) & ~(uint32_t)0xf;
+    if (f->bars[bar].kind == PCI_ENUM_BAR_MEM64) {
+        base |= (uint64_t)pci_virt_config_read(f->addr, reg + 4, 4) << 32;
+    }
+    return base;
 }
 
 // A dword of the card's registers, through its I/O BAR at port, or through
@@ -300,6 +328,30 @@ static struct pci_cfg_addr copy_of(
     return addr;
 }
 
+static const struct held *held_at(const struct card *card, const struct place *p) {
+    for (size_t i = 0; p->space == SPACE_REGISTERS && i < card->held_count; i++) {
+        if (card->held[i].at == (p->at & ~(uint32_t)3)) {
+            return &card->held[i];
+        }
+    }
+    return NULL;
+}
+
+// Turns what the register gives into the guest's: false where it gives no
+// address in the BAR, as other cards' register there.
+static bool held_translate(const struct card *card, const struct held *h, uint32_t *value) {
+    const struct pci_enum_bar *b = &card->f->bars[h->bar];
+    if (!is_memory(b)) {
+        return false;
+    }
+    uint32_t into = *value - (uint32_t)b->base;
+    if (into >= b->size) {
+        return false;
+    }
+    *value = (uint32_t)guest_bar(card->f, h->bar) + into;
+    return true;
+}
+
 // Where an access within a dword of the registers leads.
 static struct place place_of(const struct card *card, uint32_t at, size_t size) {
     struct place p = { SPACE_REGISTERS, at, NULL };
@@ -338,6 +390,13 @@ static uint32_t registers_read(
              ? pci_virt_config_read(addr, offset, size)
              : value;
     }
+    const struct held *h = held_at(card, &p);
+    if (h != NULL) {
+        uint32_t whole = size == 4 ? value : card_look(card, port, p.window, h->at);
+        if (held_translate(card, h, &whole)) {
+            return (whole >> (8 * (p.at & 3))) & low_bits(size);
+        }
+    }
     return value;
 }
 
@@ -372,6 +431,11 @@ static bool registers_write(
             pci_virt_config_write(addr, offset, size, value);
         }
         return true;
+    }
+    const struct held *h = held_at(card, &p);
+    if (h != NULL) {
+        uint32_t whole = card_look(card, port, p.window, h->at);
+        return held_translate(card, h, &whole);
     }
     return false;
 }
@@ -607,6 +671,13 @@ static void ati_ports(
     }
 }
 
+static const struct held ati_held[] = {
+    { ATI_CONFIG_APER_0_BASE, 0 },
+    { ATI_CONFIG_APER_1_BASE, 0 },
+    { ATI_CONFIG_REG_1_BASE, ATI_REGISTERS_BAR_OLD },
+    { ATI_CONFIG_F0_BASE, 0 }
+};
+
 // The X1600's, the X1900's, and later GPUs' copies.
 static void ati_copies(struct card *card) {
     const struct pci_enum_function *f = card->f;
@@ -625,10 +696,11 @@ static void ati_copies(struct card *card) {
         .start = ATI_COPY_4000, .size = config_size(f), .f = f, .selected = true
     };
     bool at_4000 = copy_add(card, copy);
-    if (at_4000 && registers_map(card, ATI_MM_CFGREGS_CNTL, 4)) {
+    if (at_4000) {
         pages_trap(card, ATI_COPY_4000, copy.size);
     }
-    if (at_5000) {
+    // With MM_CFGREGS_CNTL and CONFIG_F0_BASE.
+    if (at_4000 || at_5000) {
         pages_trap(card, ATI_COPY_5000, PAGE_SIZE);
     }
 
@@ -657,6 +729,8 @@ static void ati_add(const struct pci_enum_function *f) {
     bool old = f->bars[ATI_IO_BAR_OLD].kind == PCI_ENUM_BAR_IO;
     bool bar_5 = is_memory(&f->bars[ATI_REGISTERS_BAR]);
     struct card *card = card_add(f, bar_5 ? ATI_REGISTERS_BAR : ATI_REGISTERS_BAR_OLD);
+    card->held = ati_held;
+    card->held_count = ARRAY_COUNT(ati_held);
     window_add(card, SPACE_REGISTERS, ATI_MM_INDEX, ATI_MM_DATA);
     if (old) {
         copy_add(card, (struct copy){ .start = ATI_COPY_F00, .size = PCI_CFG_SPACE_SIZE, .f = f });
