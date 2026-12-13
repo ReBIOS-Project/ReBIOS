@@ -1,3 +1,70 @@
+2026-12-13  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 0.16.0 ***
+
+    Noteworthy changes compared to the previous release, 0.15.0:
+
+    New features:
+        - Put the BARs over 256 MiB that `pci_high_windows` would place above 4
+          GiB between 3 and 4 GiB without it, where they fit, where they stayed
+          unassigned.
+        - Give the guest S3 while ReBIOS emulates the VGA too, as on a PC whose
+          OS drives its display only through the video BIOS; the OS's own
+          display driver has to light the screen again after it, as nothing
+          else does.
+        - Send the legacy VGA's ports and memory to another VGA device on the
+          same host bus as the emulated VGA's where the guest routes them
+          there, as Linux's VGA arbiter does, where they reached nothing.
+
+    Bug fixes:
+        - Leave the GPU's UEFI driver running under its video BIOS on every GPU
+          but NVIDIA's, as before 0.15.0, which stopped it on all of them: the
+          video BIOS of a Ryzen APU (#47) and of a Radeon RX 6700 XT froze
+          without it.
+        - Have the guest's PCI functions decode I/O and memory where their BARs
+          have addresses, as a BIOS leaves them, where the firmware may leave
+          them off: Windows 98 listed resource conflicts for such devices that
+          it has no drivers for (#47). A function with a BAR that has no
+          address does not decode that kind, where it did with the BAR at 0,
+          the display's own GPU included.
+        - Start the guest's PCI memory no lower than 3 GiB, whatever the sizes
+          of its BARs, so that 32-bit OSes keep their memory below that. Where
+          the BARs do not all fit above it, leave out only as many as needed,
+          the largest first, where a root bus then lost all of its memory.
+        - Show the guest its own addresses wherever a video card tells where
+          its memory is, rather than the machine's, however the guest reads or
+          writes them there, on every NVIDIA, AMD, ATI, S3, and Intel card, not
+          only the one whose video BIOS runs. VBE gave the wrong framebuffer on
+          AMD's from Vega on, the Radeon X1600 and X1900, the Rage 128 and the
+          first Radeons, the Mach64, S3's cards, and the GeForce 6 and 7. An
+          AMD card's framebuffer no longer needs its host address, which could
+          leave the guest far less memory below 4 GiB. What a card has in the
+          legacy VGA ports and window is the card's only while the guest
+          routes them to it, as on a PC.
+        - Restart the machine without cutting its power for Ctrl+Alt+Del and
+          the other resets that keep a PC's power, by asking the chipset before
+          the firmware, whose reset turned an ASRock X570 PG4 off and on.
+        - Find the OS on USB hard disks that were set up with another geometry,
+          by taking it from the disk's partition table as BIOSes commonly do: a
+          DOS 5 disk booted through a USB adapter found no OS (#51, contributed
+          by Jan Jäger).
+        - Raise the real-time clock's interrupts in ReBIOS on every machine, as
+          some machines' clocks fail to deliver them. The time is still the
+          machine's.
+        - Close the A20 gate where the BIOS is asked to (INT 15h AX=2400h),
+          which HIMEM.SYS does too, and have its status call tell the truth: it
+          left the gate open.
+        - Drive the machine's keyboard controller at the ports that the
+          firmware gives, as Linux does, where it was always taken to be at 60h
+          and 64h.
+        - Answer the emulated VGA's ports and memory only while the guest's PCI
+          configuration routes them to it, as a PC's VGA does, and leave the
+          VGA device and the bridges above it decoding, as a BIOS does.
+
+    Miscellaneous:
+        - With `vga_emulation = auto`, emulate the VGA for the graphics that
+          only virtual machines have, but for Nephrite's standard VGA.
+
 2026-12-11  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 0.15.0 ***
