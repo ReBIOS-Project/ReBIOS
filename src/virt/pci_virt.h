@@ -25,6 +25,7 @@
 #include <virt/mmio.h>
 
 struct cpu;
+struct pci_enum_function;
 
 // Takes the guest's configuration space accesses over, through ports CF8h and
 // CFCh and through the configuration space window where the plan puts it,
@@ -38,6 +39,9 @@ void pci_virt_cpu_init(const struct cpu *cpu);
 // Sends the legacy VGA ranges where the guest's PCI configuration routes them
 // (vga_route()). After vga_init().
 void pci_virt_vga_route(void);
+// The device whose own VGA the legacy VGA ports reach as the guest's PCI
+// configuration routes them, or NULL. After pci_virt_vga_route().
+const struct pci_enum_function *pci_virt_vga_ports(void);
 
 // Registers of a function that another module keeps: read gives the dword at
 // the aligned reg, write merges the bytes of value under mask into it, and

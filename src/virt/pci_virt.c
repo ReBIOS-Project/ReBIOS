@@ -289,6 +289,8 @@ static struct {
     size_t pf_count;
     // The guest-physical addresses the processor implements.
     uint64_t address_limit;
+    // The device whose own VGA the legacy ports reach, or NULL.
+    _Atomic(const struct pci_enum_function *) vga_ports;
 } virt;
 
 // A guest page where BARs smaller than a page share it, or sit at another
@@ -2318,13 +2320,13 @@ static struct vfunction *config_write(
 // 3.2.5.18), and that its own command register enables (PCI Local Bus
 // Specification 3.0, Table 6-1). A bridge above the emulated VGA's device has
 // the guest's bit of its own, the others the host's, which the guest's writes
-// reach.
+// reach. The plan's ports are not among them (pci_port_vga_decodes()).
 static uint32_t vga_reach(const struct pci_enum_function *f) {
-    uint32_t reach = pci_port_vga_decodes(f) & pci_cfg_read(f->addr, PCI_COMMAND, 2)
+    uint32_t reach = pci_cfg_read(f->addr, PCI_COMMAND, 2)
                    & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY);
     for (const struct pci_enum_function *b = f->parent; b != NULL; b = b->parent) {
         const struct vfunction *vf = vfunction_find(b->addr);
-        bool forwards = vf != NULL && vf->vga_path
+        bool forwards = vf != NULL && vf->vga_path && vga_emulated()
                       ? vf->vga_enable
                       : (pci_cfg_read(b->addr, PCI_BRIDGE_CONTROL, 2) & PCI_BRIDGE_CTL_VGA) != 0;
         if (!forwards) {
@@ -2335,6 +2337,13 @@ static uint32_t vga_reach(const struct pci_enum_function *f) {
     return reach;
 }
 
+// Whether f is a VGA device that the guest has.
+static bool has_own_vga(const struct pci_enum_function *f) {
+    const struct vfunction *vf = vfunction_find(f->addr);
+    return f->base_class == PCI_BASE_CLASS_DISPLAY && f->subclass == PCI_SUBCLASS_DISPLAY_VGA
+        && vf != NULL && !vf->hidden;
+}
+
 static bool same_root_bus(const struct pci_enum_function *a, const struct pci_enum_function *b) {
     while (a->parent != NULL) {
         a = a->parent;
@@ -2343,6 +2352,23 @@ static bool same_root_bus(const struct pci_enum_function *a, const struct pci_en
         b = b->parent;
     }
     return a->addr.segment == b->addr.segment && a->addr.bus == b->addr.bus;
+}
+
+// The device whose own VGA the legacy ports reach where none is emulated: the
+// chipset sends them to one host bus, the firmware's VGA's, whatever the
+// plan's ports say.
+static const struct pci_enum_function *vga_ports_native(const struct pci_enum_function *card) {
+    if (card == NULL || (vga_reach(card) & PCI_COMMAND_IO) != 0) {
+        return card;
+    }
+    const struct pci_enum_topology *t = pci_enum_topology();
+    for (size_t i = 0; i < t->function_count; i++) {
+        const struct pci_enum_function *f = &t->functions[i];
+        if (has_own_vga(f) && same_root_bus(f, card) && (vga_reach(f) & PCI_COMMAND_IO) != 0) {
+            return f;
+        }
+    }
+    return NULL;
 }
 
 // What a route goes to, for the log.
@@ -2404,22 +2430,21 @@ static void vga_route_update(void) {
     static const struct pci_enum_function *unreachable_was;
     const struct pci_enum_function *card = pci_enum_vga();
     if (card == NULL || !vga_emulated()) {
+        atomic_store_explicit(&virt.vga_ports, vga_ports_native(card), memory_order_relaxed);
         return;
     }
-    uint32_t emulated = vga_reach(card);
+    uint32_t emulated = vga_reach(card) & pci_port_vga_decodes(card);
     uint32_t host = 0;
+    const struct pci_enum_function *ports_of = NULL;
     const struct pci_enum_function *other = NULL;
     const struct pci_enum_function *unreachable = NULL;
     const struct pci_enum_topology *t = pci_enum_topology();
     for (size_t i = 0; i < t->function_count; i++) {
         const struct pci_enum_function *f = &t->functions[i];
-        const struct vfunction *vf = vfunction_find(f->addr);
-        bool vga = f->base_class == PCI_BASE_CLASS_DISPLAY
-                && f->subclass == PCI_SUBCLASS_DISPLAY_VGA;
-        if (f == card || !vga || vf == NULL || vf->hidden) {
+        if (f == card || !has_own_vga(f)) {
             continue;
         }
-        uint32_t reach = vga_reach(f) & ~emulated & ~host;
+        uint32_t reach = vga_reach(f) & pci_port_vga_decodes(f) & ~emulated & ~host;
         if (reach == 0) {
             continue;
         }
@@ -2429,7 +2454,11 @@ static void vga_route_update(void) {
         }
         host |= reach;
         other = f;
+        if ((reach & PCI_COMMAND_IO) != 0) {
+            ports_of = f;
+        }
     }
+    atomic_store_explicit(&virt.vga_ports, ports_of, memory_order_relaxed);
     int ports = route_of(emulated, host, PCI_COMMAND_IO);
     int window = route_of(emulated, host, PCI_COMMAND_MEMORY);
     bool to_host = ports == VGA_ROUTE_HOST || window == VGA_ROUTE_HOST;
@@ -3131,6 +3160,10 @@ bool pci_virt_trap_io(
     t->handler = io_register(&handler);
     vf->io_traps = t;
     return true;
+}
+
+const struct pci_enum_function *pci_virt_vga_ports(void) {
+    return atomic_load_explicit(&virt.vga_ports, memory_order_relaxed);
 }
 
 uint32_t pci_virt_config_read(struct pci_cfg_addr addr, uint32_t offset, size_t size) {
