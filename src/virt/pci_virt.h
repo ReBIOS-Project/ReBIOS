@@ -79,6 +79,29 @@ bool pci_virt_trap(
 // the BAR is.
 void pci_virt_untrap(struct pci_cfg_addr addr, unsigned int bar, uint64_t offset);
 
+// An access to a trapped port of an I/O BAR, which is at base: offset is from
+// there, and value is in and out.
+typedef void (*pci_virt_io_access)(
+    void *ctx,
+    uint16_t base,
+    uint16_t offset,
+    size_t size,
+    bool in,
+    uint32_t *value
+);
+
+// Hands the guest's accesses to count ports from offset on of an I/O BAR of
+// the function to access, wherever the guest puts the BAR. False where the
+// function has no such ports. After pci_virt_init(), before the guest runs.
+bool pci_virt_trap_io(
+    struct pci_cfg_addr addr,
+    unsigned int bar,
+    uint16_t offset,
+    size_t count,
+    pci_virt_io_access access,
+    void *ctx
+);
+
 // Watches the function's memory BARs but its ROM, and its I/O BARs, wherever
 // the guest puts them, for the guest's first access to any of them, whatever
 // it is: at that access, they become the guest's again, and seen() runs once,

@@ -48,8 +48,13 @@ struct io_handler {
 // either.
 void io_init(void);
 
-// Traps the ports and routes them to the handler, for every vCPU.
-void io_register(const struct io_handler *handler);
+// Traps the ports and routes them to the handler, for every vCPU: the first
+// registered for a port has it. Returns the handler's number for io_move().
+size_t io_register(const struct io_handler *handler);
+// Puts the handler's ports at base, count of them, and gives the ones it had
+// back, for a device whose ports moved: as io_pass(), only between
+// vcpu_pause_others() and vcpu_resume_others() while the guest runs.
+void io_move(size_t handler, uint16_t base, size_t count);
 
 // Lets the guest reach the machine's ports, where no handler has them and
 // io_block() did not keep it from them; undoes that, for a device whose ports

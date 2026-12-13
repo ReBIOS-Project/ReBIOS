@@ -109,6 +109,20 @@ struct bar_trap {
     int region;
 };
 
+// Ports of an I/O BAR that another module has.
+struct io_trap {
+    struct io_trap *next;
+    size_t bar;
+    uint16_t offset;
+    size_t count;
+    pci_virt_io_access access;
+    void *ctx;
+    // Its number for io_move(), and where the BAR decodes for it, 0 for
+    // nowhere.
+    size_t handler;
+    uint16_t base;
+};
+
 struct vfunction;
 struct vbar;
 
@@ -236,6 +250,7 @@ struct vfunction {
     // Where its I/O BARs below 1000h are, whose ports the guest is given: 0
     // for the others.
     uint16_t legacy_io[BAR_COUNT];
+    struct io_trap *io_traps;
     // A bridge's bus numbers and memory window registers as the host has them,
     // which the guest's writes do not reach.
     uint32_t host_buses;
@@ -1967,17 +1982,36 @@ static void watch_io_update(struct vfunction *vf) {
     }
 }
 
+static bool trap_io_moved(const struct vfunction *vf) {
+    for (const struct io_trap *t = vf->io_traps; t != NULL; t = t->next) {
+        if (io_bar_base(vf->f, t->bar) != t->base) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Moves the traps on the function's I/O BARs to where they decode, with the
+// other vCPUs out of the guest.
+static void trap_io_update(struct vfunction *vf) {
+    for (struct io_trap *t = vf->io_traps; t != NULL; t = t->next) {
+        t->base = io_bar_base(vf->f, t->bar);
+        io_move(t->handler, (uint16_t)(t->base + t->offset), t->base != 0 ? t->count : 0);
+    }
+}
+
 // After the guest wrote to the function's BARs or its command register, or a
 // repair after a reset, outside virt.lock, as the other vCPUs may wait for it:
-// where their ports moved, the guest's and a watch's, with those vCPUs out of
-// the guest.
+// where their ports moved, the guest's, a watch's, and a trap's, with those
+// vCPUs out of the guest.
 static void io_follow(struct vfunction *vf) {
-    if (vf == NULL || (!legacy_io_moved(vf) && !watch_io_moved(vf))) {
+    if (vf == NULL || (!legacy_io_moved(vf) && !watch_io_moved(vf) && !trap_io_moved(vf))) {
         return;
     }
     vcpu_pause_others();
     legacy_io_update(vf);
     watch_io_update(vf);
+    trap_io_update(vf);
     vcpu_resume_others();
 }
 
@@ -3054,6 +3088,48 @@ bool pci_virt_trap(
         gpt_flush();
     }
     spinlock_release(&virt.lock);
+    return true;
+}
+
+static void io_trap_access(
+    struct vcpu *v,
+    void *ctx,
+    uint16_t offset,
+    size_t size,
+    bool in,
+    uint32_t *value
+) {
+    (void)v;
+    const struct io_trap *t = ctx;
+    t->access(t->ctx, t->base, (uint16_t)(t->offset + offset), size, in, value);
+}
+
+bool pci_virt_trap_io(
+    struct pci_cfg_addr addr,
+    unsigned int bar,
+    uint16_t offset,
+    size_t count,
+    pci_virt_io_access access,
+    void *ctx
+) {
+    struct vfunction *vf = vfunction_find(addr);
+    if (vf == NULL || bar >= vf->f->bar_count || vf->f->bars[bar].kind != PCI_ENUM_BAR_IO
+     || offset + count > vf->f->bars[bar].size) {
+        return false;
+    }
+    struct io_trap *t = kmalloc(sizeof(struct io_trap));
+    *t = (struct io_trap){
+        .next = vf->io_traps, .bar = bar, .offset = offset, .count = count, .access = access,
+        .ctx = ctx, .base = io_bar_base(vf->f, bar)
+    };
+    struct io_handler handler = {
+        .base = (uint16_t)(t->base + offset),
+        .count = t->base != 0 ? count : 0,
+        .access = io_trap_access,
+        .ctx = t
+    };
+    t->handler = io_register(&handler);
+    vf->io_traps = t;
     return true;
 }
 

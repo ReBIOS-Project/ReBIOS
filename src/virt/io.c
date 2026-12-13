@@ -44,7 +44,7 @@ void io_init(void) {
     virt_intercept_io(0, LEGACY_PORTS, true);
 }
 
-void io_register(const struct io_handler *handler) {
+size_t io_register(const struct io_handler *handler) {
     handlers = heap_grow(
         handlers, handler_count, &handler_capacity, sizeof(struct io_handler), FIRST_HANDLERS
     );
@@ -56,6 +56,7 @@ void io_register(const struct io_handler *handler) {
         }
     }
     virt_intercept_io(handler->base, handler->count, true);
+    return handler_count - 1;
 }
 
 static const struct io_handler *handler_for(uint16_t port);
@@ -226,18 +227,40 @@ void io_unwatch(uint16_t base, size_t count) {
     }
 }
 
-static const struct io_handler *handler_for(uint16_t port) {
-    if (port < LEGACY_PORTS) {
-        size_t index = legacy_handlers[port];
-        return index != 0 ? &handlers[index - 1] : NULL;
-    }
+// One past the index of the first handler registered for the port, or 0.
+static size_t handler_search(uint16_t port) {
     for (size_t i = 0; i < handler_count; i++) {
         const struct io_handler *h = &handlers[i];
         if (port >= h->base && (size_t)(port - h->base) < h->count) {
-            return h;
+            return i + 1;
         }
     }
-    return NULL;
+    return 0;
+}
+
+static const struct io_handler *handler_for(uint16_t port) {
+    size_t index = port < LEGACY_PORTS ? legacy_handlers[port] : handler_search(port);
+    return index != 0 ? &handlers[index - 1] : NULL;
+}
+
+static void handlers_settle(uint16_t base, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        uint16_t port = (uint16_t)(base + i);
+        if (port < LEGACY_PORTS) {
+            legacy_handlers[port] = (uint16_t)handler_search(port);
+        }
+        settle(port);
+    }
+}
+
+void io_move(size_t handler, uint16_t base, size_t count) {
+    struct io_handler *h = &handlers[handler];
+    uint16_t base_was = h->base;
+    size_t count_was = h->count;
+    h->base = base;
+    h->count = count;
+    handlers_settle(base_was, count_was);
+    handlers_settle(base, count);
 }
 
 uint32_t io_native(uint16_t port, size_t size, bool in, uint32_t value) {
