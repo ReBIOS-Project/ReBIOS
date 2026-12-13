@@ -142,6 +142,16 @@
 #define S3_COPY_SAVAGE4 0x8000
 #define S3_COPY_SIZE 0x44
 
+// The ViRGE's registers are 32 MiB further on too, for big-endian processors,
+// their bytes swapped as CR54's bits 1-0 say: none, within each word, all of a
+// dword's, or by the byte enables, a dword's all and a word's within it
+// (DB019-B, 15.1.2 and Extended Memory Control 2 Register (CR54)).
+#define S3_BIG_ENDIAN 0x2000000
+#define S3_BYTE_SWAP 0x54
+#define S3_SWAP_WORDS 1
+#define S3_SWAP_DWORDS 2
+#define S3_SWAP_ENABLES 3
+
 // Intel's GPUs copy BAR 0's address, read-only, to 9124h of its registers from
 // Gen7 on (IVB PRM Vol. 1 Part 6, 1.1.17, and TGL PRM Vol. 2c Part 2,
 // GTTMMADR_LSB).
@@ -1044,14 +1054,128 @@ static void s3_page_write(
 
 static const struct mmio_ops s3_page_ops = { .read = s3_page_read, .write = s3_page_write };
 
+// CR54's swap, through the registers in memory.
+static uint8_t s3_byte_swap(const struct pages *p) {
+    uintptr_t memory = p->card->registers + p->start;
+    uint8_t index = s3_in(memory, CRTC_INDEX);
+    s3_out(memory, CRTC_INDEX, S3_BYTE_SWAP);
+    uint8_t swap = s3_in(memory, CRTC_INDEX + 1) & 3;
+    s3_out(memory, CRTC_INDEX, index);
+    return swap;
+}
+
+// An access within a dword of the big-endian registers, of value there, as the
+// same access to the little-endian ones, under CR54's swap: false where
+// DB019-B leaves it open, a byte's as the byte enables swap. Done twice, it
+// gives the access back.
+static bool s3_swap(uint8_t swap, uint64_t *offset, size_t size, uint32_t *value) {
+    uint64_t flip;
+    switch (swap) {
+        case S3_SWAP_WORDS: {
+            flip = 1;
+            break;
+        }
+        case S3_SWAP_DWORDS: {
+            flip = 3;
+            break;
+        }
+        case S3_SWAP_ENABLES: {
+            if (size == 1) {
+                return false;
+            }
+            flip = size - 1;
+            break;
+        }
+        default: {
+            return true;
+        }
+    }
+    uint64_t first = (*offset ^ flip) & ~(uint64_t)(size - 1);
+    uint32_t swapped = 0;
+    for (size_t i = 0; i < size; i++) {
+        uint64_t to = ((*offset + i) ^ flip) - first;
+        swapped |= ((*value >> (8 * i)) & 0xff) << (8 * to);
+    }
+    *offset = first;
+    *value = swapped;
+    return true;
+}
+
+static void s3_swap_logged(const struct pages *p) {
+    static _Atomic(bool) logged;
+    if (!atomic_exchange_explicit(&logged, true, memory_order_relaxed)) {
+        printf(
+            "PCI " PCI_CFG_ADDR_FMT ": a byte of its big-endian registers, swapped by the "
+            "byte enables, which DB019-B leaves open, is the card's\n",
+            PCI_CFG_ADDR_ARGS(p->card->f->addr)
+        );
+    }
+}
+
+static uint64_t s3_big_endian_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
+    const struct pages *p = ctx;
+    uint8_t swap = s3_byte_swap(p);
+    uint64_t value = 0;
+    for (size_t done = 0, part; done < size; done += part) {
+        part = dword_part(offset, size, done);
+        uint64_t at = offset + done;
+        uint32_t bytes = 0;
+        if (!s3_swap(swap, &at, part, &bytes)) {
+            s3_swap_logged(p);
+            uintptr_t host = p->card->registers + p->start + S3_BIG_ENDIAN + offset + done;
+            value |= mmio_read_host(host, part) << (8 * done);
+            continue;
+        }
+        bytes = (uint32_t)s3_page_read(v, ctx, at, part);
+        uint64_t back = offset + done;
+        s3_swap(swap, &back, part, &bytes);
+        value |= (uint64_t)bytes << (8 * done);
+    }
+    return value;
+}
+
+static void s3_big_endian_write(
+    struct vcpu *v,
+    void *ctx,
+    uint64_t offset,
+    size_t size,
+    uint64_t value
+) {
+    const struct pages *p = ctx;
+    uint8_t swap = s3_byte_swap(p);
+    for (size_t done = 0, part; done < size; done += part) {
+        part = dword_part(offset, size, done);
+        uint64_t at = offset + done;
+        uint32_t bytes = (uint32_t)(value >> (8 * done)) & low_bits(part);
+        if (s3_swap(swap, &at, part, &bytes)) {
+            s3_page_write(v, ctx, at, part, bytes);
+        } else {
+            s3_swap_logged(p);
+            uintptr_t host = p->card->registers + p->start + S3_BIG_ENDIAN + offset + done;
+            mmio_write_host(host, part, bytes);
+        }
+    }
+}
+
+static const struct mmio_ops s3_big_endian_ops = {
+    .read = s3_big_endian_read, .write = s3_big_endian_write
+};
+
 static void s3_add(const struct pci_enum_function *f) {
     struct card *card = card_add(f, 0);
     card->vga = s3_vga;
     // BAR 0 is the framebuffer too where it is the only one.
     uint32_t start = is_memory(&f->bars[1]) ? S3_COPY_SAVAGE4 : S3_COPY;
     struct copy copy = { .start = start, .size = S3_COPY_SIZE, .f = f, .writable = true };
-    if (copy_add(card, copy)) {
-        pages_trap(card, start, PAGE_SIZE, &s3_page_ops);
+    if (!copy_add(card, copy)) {
+        return;
+    }
+    pages_trap(card, start, PAGE_SIZE, &s3_page_ops);
+    // The page there stands for the one at start, its bytes in another order.
+    if (start == S3_COPY && registers_map(card, start + S3_BIG_ENDIAN, PAGE_SIZE)) {
+        struct pages *p = kmalloc(sizeof(struct pages));
+        *p = (struct pages){ .card = card, .start = start };
+        pci_virt_trap(f->addr, 0, start + S3_BIG_ENDIAN, PAGE_SIZE, &s3_big_endian_ops, p);
     }
 }
 
