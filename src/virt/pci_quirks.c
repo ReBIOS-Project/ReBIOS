@@ -139,6 +139,11 @@
 #define S3_COPY_SAVAGE4 0x8000
 #define S3_COPY_SIZE 0x44
 
+// Intel's GPUs copy BAR 0's address, read-only, to 9124h of its registers from
+// Gen7 on (IVB PRM Vol. 1 Part 6, 1.1.17, and TGL PRM Vol. 2c Part 2,
+// GTTMMADR_LSB).
+#define INTEL_GTTMMADR 0x9124
+
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
 // writes the MSI-X table: the data at ERIDR, then the address at ERIAR with
 // ERIAR_MSIX as its type and ERIAR_FLAG to write, which reads back flipped
@@ -180,10 +185,11 @@ struct copy {
     _Atomic(int) state;
 };
 
-// A register that gives an address in a memory BAR.
+// A register that gives an address in a memory BAR, or the upper half of one.
 struct held {
     uint32_t at;
     unsigned int bar;
+    bool high;
 };
 
 // An address register, what the guest last wrote there, and its data register.
@@ -371,6 +377,13 @@ static bool held_translate(const struct card *card, const struct held *h, uint32
     const struct pci_enum_bar *b = &card->f->bars[h->bar];
     if (!is_memory(b)) {
         return false;
+    }
+    if (h->high) {
+        if (*value != (uint32_t)((uint64_t)b->base >> 32)) {
+            return false;
+        }
+        *value = (uint32_t)(guest_bar(card->f, h->bar) >> 32);
+        return true;
     }
     uint32_t into = *value - (uint32_t)b->base;
     if (into >= b->size) {
@@ -788,10 +801,10 @@ static void ati_ports(
 }
 
 static const struct held ati_held[] = {
-    { ATI_CONFIG_APER_0_BASE, 0 },
-    { ATI_CONFIG_APER_1_BASE, 0 },
-    { ATI_CONFIG_REG_1_BASE, ATI_REGISTERS_BAR_OLD },
-    { ATI_CONFIG_F0_BASE, 0 }
+    { ATI_CONFIG_APER_0_BASE, 0, false },
+    { ATI_CONFIG_APER_1_BASE, 0, false },
+    { ATI_CONFIG_REG_1_BASE, ATI_REGISTERS_BAR_OLD, false },
+    { ATI_CONFIG_F0_BASE, 0, false }
 };
 
 // The X1600's, the X1900's, and later GPUs' copies.
@@ -1012,6 +1025,25 @@ static void s3_add(const struct pci_enum_function *f) {
     }
 }
 
+static const struct held intel_held[] = {
+    { INTEL_GTTMMADR, 0, false },
+    { INTEL_GTTMMADR + 4, 0, true }
+};
+
+static void intel_add(const struct pci_enum_function *f) {
+    struct card *card = card_add(f, 0);
+    if (!registers_map(card, INTEL_GTTMMADR, 8)) {
+        return;
+    }
+    uint64_t held = card_in(card, 0, INTEL_GTTMMADR)
+                  | (uint64_t)card_in(card, 0, INTEL_GTTMMADR + 4) << 32;
+    if (held == card->registers) {
+        card->held = intel_held;
+        card->held_count = ARRAY_COUNT(intel_held);
+        pages_trap(card, INTEL_GTTMMADR, 8, &pages_ops);
+    }
+}
+
 static uint64_t rtl8168_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
     (void)v;
     const struct rtl8168 *r = ctx;
@@ -1128,6 +1160,10 @@ void pci_quirks_init(void) {
             case PCI_VENDOR_ID_S3: {
                 s3_add(f);
                 vga = true;
+                break;
+            }
+            case PCI_VENDOR_ID_INTEL: {
+                intel_add(f);
                 break;
             }
             default: {
