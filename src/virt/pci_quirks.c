@@ -35,9 +35,11 @@
 #include <virt/vga.h>
 
 // NVIDIA's GPUs copy their configuration space into BAR 0: its first 256 bytes
-// at 1800h on the NV04 family, all of it at 88000h from the NV40 family on
-// (Linux 7.3.8's nouveau, drivers/gpu/drm/nouveau/nvkm/subdev/pci/nv04.c and
-// nv40.c). The copies take writes, to the BARs too
+// at 1800h on the NV04 family, all of it at 88000h from the NV40 family on and
+// at 92000h from Hopper on (Linux 7.3.8's nouveau,
+// drivers/gpu/drm/nouveau/nvkm/subdev/pci/nv04.c, nv40.c, and gh100.c), and
+// that of their audio function, 1, at 8A000h from GT215 on (envytools f102b82,
+// rnndb/bus/pci.xml). The copies take writes, to the BARs too
 // (NV_PCFG_XVE_REGISTER_WR_MAP in NVIDIA's open-gpu-kernel-modules). BAR 0 is
 // also behind the address and data registers at 8 and Ch of the I/O BAR 5,
 // while the registers at 0 and 4 have their bit 0 set, and behind the VGA
@@ -47,6 +49,8 @@
 // docs/hw/bus/prma.rst).
 #define NVIDIA_COPY_NV04 0x1800
 #define NVIDIA_COPY_NV40 0x88000
+#define NVIDIA_COPY_AUDIO 0x8a000
+#define NVIDIA_COPY_HOPPER 0x92000
 #define NVIDIA_VGA_PORT 0x3d0
 #define NVIDIA_VGA_MODE 0x38
 #define NVIDIA_VGA_OFFSET 3
@@ -436,6 +440,13 @@ static uint32_t config_size(const struct pci_enum_function *f) {
     return f->pcie_cap != 0 ? PCI_CFG_SPACE_EXP_SIZE : PCI_CFG_SPACE_SIZE;
 }
 
+// Another function of f's device, or NULL.
+static const struct pci_enum_function *sibling(const struct pci_enum_function *f, uint8_t n) {
+    struct pci_cfg_addr addr = f->addr;
+    addr.function = n;
+    return pci_enum_find(addr);
+}
+
 static void nvidia_window(
     void *ctx,
     uint16_t base,
@@ -524,6 +535,11 @@ static void nvidia_add(const struct pci_enum_function *f) {
     }
     nvidia_copy(card, NVIDIA_COPY_NV04, f);
     nvidia_copy(card, NVIDIA_COPY_NV40, f);
+    nvidia_copy(card, NVIDIA_COPY_HOPPER, f);
+    const struct pci_enum_function *audio = sibling(f, 1);
+    if (audio != NULL) {
+        nvidia_copy(card, NVIDIA_COPY_AUDIO, audio);
+    }
     pci_virt_trap_io(f->addr, NVIDIA_WINDOW_BAR, 0, NVIDIA_WINDOW_PORTS, nvidia_window, card);
     card->vga = nvidia_vga;
 }
