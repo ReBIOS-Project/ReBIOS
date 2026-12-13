@@ -112,6 +112,20 @@
 #define ATI_CONFIG_REG_1_BASE 0x10c
 #define ATI_CONFIG_F0_BASE 0x542c
 
+// The Mach64, which CONFIG_CHIP_ID at E0h of the I/O BAR tells by giving the
+// device ID, has no such copy: its video BIOS takes BAR 0's address from
+// CONFIG_CNTL at DCh, whose bits 13-4 are the address's bits 31-22, read-only
+// on PCI (mach64 Register Reference Guide, ATI-264VT and 3D RAGE, RRG-G02700,
+// CONFIG_CNTL and CONFIG_CHIP_ID). Its register block 0 is at 400h of BAR 2
+// too where it has one, through which X.Org's driver reads it
+// (xf86-video-mach64's atiprobe.c).
+#define MACH64_CONFIG 0xdc
+#define MACH64_REGISTERS_BAR 2
+#define MACH64_BLOCK_0 0x400
+#define MACH64_CHIP_ID 0xe0
+#define MACH64_LOCATION ((uint32_t)0x3ff0)
+#define MACH64_LOCATION_SHIFT 18
+
 // The RTL8168's ERI registers in its BAR 2, through which Windows' driver
 // writes the MSI-X table: the data at ERIDR, then the address at ERIAR with
 // ERIAR_MSIX as its type and ERIAR_FLAG to write, which reads back flipped
@@ -499,13 +513,18 @@ static bool registers_map(const struct card *card, uint32_t start, size_t size) 
     return true;
 }
 
-static void pages_trap(struct card *card, uint32_t start, size_t size) {
+static void pages_trap(
+    struct card *card,
+    uint32_t start,
+    size_t size,
+    const struct mmio_ops *ops
+) {
     if (!registers_map(card, start, size)) {
         return;
     }
     struct pages *p = kmalloc(sizeof(struct pages));
     *p = (struct pages){ .card = card, .start = (uint32_t)page_down(start) };
-    if (!pci_virt_trap(card->f->addr, card->bar, start, size, &pages_ops, p)) {
+    if (!pci_virt_trap(card->f->addr, card->bar, start, size, ops, p)) {
         printf(
             "PCI " PCI_CFG_ADDR_FMT ": its registers at BAR%u+%#x may give the host's addresses\n",
             PCI_CFG_ADDR_ARGS(card->f->addr), card->bar, start
@@ -633,7 +652,7 @@ static void nvidia_copy(struct card *card, uint32_t start, const struct pci_enum
     uint32_t size = start == NVIDIA_COPY_NV04 ? PCI_CFG_SPACE_SIZE : config_size(f);
     struct copy copy = { .start = start, .size = size, .f = f, .writable = true };
     if (copy_add(card, copy)) {
-        pages_trap(card, start, size);
+        pages_trap(card, start, size, &pages_ops);
     }
 }
 
@@ -651,6 +670,89 @@ static void nvidia_add(const struct pci_enum_function *f) {
     }
     pci_virt_trap_io(f->addr, NVIDIA_WINDOW_BAR, 0, NVIDIA_WINDOW_PORTS, nvidia_window, card);
     card->vga = nvidia_vga;
+}
+
+// CONFIG_CNTL with the guest's address where it gives the host's.
+static uint32_t mach64_config(const struct pci_enum_function *f, uint32_t config) {
+    uint32_t mask = ~((uint32_t)f->bars[0].size - 1);
+    uint32_t address = (config & MACH64_LOCATION) << MACH64_LOCATION_SHIFT;
+    if (!is_memory(&f->bars[0]) || (address & mask) != (uint32_t)f->bars[0].base) {
+        return config;
+    }
+    address = (address & ~mask) | (uint32_t)guest_bar(f, 0);
+    return (config & ~MACH64_LOCATION) | ((address >> MACH64_LOCATION_SHIFT) & MACH64_LOCATION);
+}
+
+// CONFIG_CNTL through the I/O BAR.
+static void mach64_access(
+    void *ctx,
+    uint16_t base,
+    uint16_t offset,
+    size_t size,
+    bool in,
+    uint32_t *value
+) {
+    const struct pci_enum_function *f = ctx;
+    if (!in) {
+        io_native((uint16_t)(base + offset), size, false, *value);
+        return;
+    }
+    uint32_t config = mach64_config(f, inl((uint16_t)(base + MACH64_CONFIG)));
+    *value = (config >> (8 * (offset - MACH64_CONFIG))) & low_bits(size);
+}
+
+// CONFIG_CNTL in register block 0 of BAR 2, whose page has the drawing
+// engine's registers too.
+static uint64_t mach64_page_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
+    (void)v;
+    const struct pages *p = ctx;
+    uintptr_t host = p->card->registers + p->start;
+    uint64_t value = mmio_read_host(host + offset, size);
+    uint64_t at = MACH64_BLOCK_0 + MACH64_CONFIG - p->start;
+    if (offset + size <= at || offset >= at + 4) {
+        return value;
+    }
+    uint64_t config = mach64_config(p->card->f, (uint32_t)mmio_read_host(host + at, 4));
+    for (size_t i = 0; i < size; i++) {
+        if (offset + i >= at && offset + i < at + 4) {
+            uint64_t byte = (config >> (8 * (offset + i - at))) & 0xff;
+            value = (value & ~((uint64_t)0xff << (8 * i))) | byte << (8 * i);
+        }
+    }
+    return value;
+}
+
+static void mach64_page_write(
+    struct vcpu *v,
+    void *ctx,
+    uint64_t offset,
+    size_t size,
+    uint64_t value
+) {
+    (void)v;
+    const struct pages *p = ctx;
+    mmio_write_host(p->card->registers + p->start + offset, size, value);
+}
+
+static const struct mmio_ops mach64_page_ops = {
+    .read = mach64_page_read, .write = mach64_page_write
+};
+
+static bool mach64_add(const struct pci_enum_function *f) {
+    const struct pci_enum_bar *io = &f->bars[ATI_IO_BAR_OLD];
+    if (io->base == 0 || io->size < MACH64_CHIP_ID + 4
+     || inw((uint16_t)(io->base + MACH64_CHIP_ID)) != f->device_id) {
+        return false;
+    }
+    bool trapped = pci_virt_trap_io(
+        f->addr, ATI_IO_BAR_OLD, MACH64_CONFIG, 4, mach64_access, (void *)(uintptr_t)f
+    );
+    if (!trapped) {
+        return false;
+    }
+    struct card *card = card_add(f, MACH64_REGISTERS_BAR);
+    pages_trap(card, MACH64_BLOCK_0 + MACH64_CONFIG, 4, &mach64_page_ops);
+    return true;
 }
 
 static void ati_ports(
@@ -697,11 +799,11 @@ static void ati_copies(struct card *card) {
     };
     bool at_4000 = copy_add(card, copy);
     if (at_4000) {
-        pages_trap(card, ATI_COPY_4000, copy.size);
+        pages_trap(card, ATI_COPY_4000, copy.size, &pages_ops);
     }
     // With MM_CFGREGS_CNTL and CONFIG_F0_BASE.
     if (at_4000 || at_5000) {
-        pages_trap(card, ATI_COPY_5000, PAGE_SIZE);
+        pages_trap(card, ATI_COPY_5000, PAGE_SIZE, &pages_ops);
     }
 
     window_add(card, SPACE_PCIE, ATI_PCIE_INDEX, ATI_PCIE_DATA);
@@ -727,6 +829,9 @@ static void ati_copies(struct card *card) {
 
 static void ati_add(const struct pci_enum_function *f) {
     bool old = f->bars[ATI_IO_BAR_OLD].kind == PCI_ENUM_BAR_IO;
+    if (old && mach64_add(f)) {
+        return;
+    }
     bool bar_5 = is_memory(&f->bars[ATI_REGISTERS_BAR]);
     struct card *card = card_add(f, bar_5 ? ATI_REGISTERS_BAR : ATI_REGISTERS_BAR_OLD);
     card->held = ati_held;
@@ -739,7 +844,7 @@ static void ati_add(const struct pci_enum_function *f) {
         ati_copies(card);
         pci_virt_trap_io(f->addr, ATI_IO_BAR, 0, ATI_PCIE_DATA2 + 4, ati_ports, card);
     }
-    pages_trap(card, 0, PAGE_SIZE);
+    pages_trap(card, 0, PAGE_SIZE, &pages_ops);
 }
 
 static uint64_t rtl8168_read(struct vcpu *v, void *ctx, uint64_t offset, size_t size) {
