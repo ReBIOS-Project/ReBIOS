@@ -351,12 +351,130 @@ static bool apply_vga_filter(const struct setting *setting, struct span value) {
     return true;
 }
 
+static bool apply_pci_irqs(const struct setting *setting, struct span value) {
+    uint8_t irqs[HANDOFF_MAX_PCI_IRQS];
+    size_t count = 0;
+    uint32_t seen = 0;
+    while (value.len > 0) {
+        size_t comma = find_char(value, ',');
+        uint32_t irq;
+        struct span entry = trim(span_before(value, comma), is_blank);
+        if (!parse_integer(entry, &irq) || irq > 15
+         || (seen & ((uint32_t)1 << irq)) != 0
+         || count == HANDOFF_MAX_PCI_IRQS) {
+            return false;
+        }
+        seen |= (uint32_t)1 << irq;
+        irqs[count++] = (uint8_t)irq;
+        if (comma == value.len) {
+            break;
+        }
+        value = span_after(value, comma);
+    }
+    if (count == 0) {
+        return false;
+    }
+    memcpy(config.pci_irqs, irqs, count);
+    config.pci_irq_count = count;
+    char list[64];
+    size_t used = 0;
+    for (size_t i = 0; i < count; i++) {
+        used += (size_t)snprintf(
+            list + used, sizeof(list) - used, i ? ",%u" : "%u", irqs[i]
+        );
+    }
+    printf("  %s = %s\n", setting->name, list);
+    return true;
+}
+
+static bool apply_legacy_io(const struct setting *setting, struct span value) {
+    struct handoff_pci_address address;
+    if (!parse_pci_address(value, &address)) {
+        return false;
+    }
+    config.legacy_io_specified = true;
+    config.legacy_io_device = address;
+    printf(
+        "  %s = %02x:%02x.%x\n",
+        setting->name, address.bus, address.devfn >> 3, address.devfn & 7
+    );
+    return true;
+}
+
+// A comma-separated list of ports and port ranges, e.g. 0x220-0x22f,0x388.
+static bool apply_legacy_ports(const struct setting *setting, struct span value) {
+    size_t count = 0;
+    while (value.len > 0) {
+        size_t comma = find_char(value, ',');
+        struct span entry = trim(span_before(value, comma), is_blank);
+        size_t dash = find_char(entry, '-');
+        uint32_t first;
+        uint32_t last;
+        if (count == HANDOFF_MAX_LEGACY_PORTS
+         || !parse_integer(trim(span_before(entry, dash), is_blank), &first)) {
+            return false;
+        }
+        last = first;
+        if (dash != entry.len
+         && !parse_integer(trim(span_after(entry, dash), is_blank), &last)) {
+            return false;
+        }
+        // Ports below 1000h only: those are what the bridges do not forward.
+        if (last < first || last > 0xfff) {
+            return false;
+        }
+        config.legacy_ports[count].first = (uint16_t)first;
+        config.legacy_ports[count].last = (uint16_t)last;
+        count++;
+        if (comma == value.len) {
+            break;
+        }
+        value = span_after(value, comma);
+    }
+    if (count == 0) {
+        return false;
+    }
+    config.legacy_port_count = count;
+    printf("  %s =", setting->name);
+    for (size_t i = 0; i < count; i++) {
+        printf(" %#x-%#x", config.legacy_ports[i].first, config.legacy_ports[i].last);
+    }
+    printf("\n");
+    return true;
+}
+
+// channel:port, e.g. 1:0xc060: the 8237 channel and the DDMA slave's ports.
+static bool apply_isa_dma_slave(const struct setting *setting, struct span value) {
+    size_t colon = find_char(value, ':');
+    uint32_t channel;
+    uint32_t port;
+    if (colon == value.len
+     || !parse_integer(trim(span_before(value, colon), is_blank), &channel)
+     || !parse_integer(trim(span_after(value, colon), is_blank), &port)) {
+        return false;
+    }
+    // The first controller's channels, whose transfers are bytes, and a
+    // slave's 16 ports, aligned as DDMA places them, above the ISA ports.
+    if (channel > 3 || port < 0x1000 || port > 0xfff0 || (port & 0xf) != 0) {
+        return false;
+    }
+    config.isa_dma_slave_specified = true;
+    config.isa_dma_slave_channel = (uint8_t)channel;
+    config.isa_dma_slave_port = (uint16_t)port;
+    printf("  %s = %u:%#x\n", setting->name, (unsigned)channel, (unsigned)port);
+    return true;
+}
+
 static const struct setting settings[] = {
     { .name = "serial", .apply = apply_boolean, .flag = &config.serial },
     { .name = "serial_port", .apply = apply_serial_port },
     { .name = "serial_baud", .apply = apply_serial_baud },
     { .name = "verbose", .apply = apply_boolean, .flag = &config.verbose },
     { .name = "boot_drive", .apply = apply_boot_drive },
+    { .name = "pci_irqs", .apply = apply_pci_irqs },
+    { .name = "legacy_io", .apply = apply_legacy_io },
+    { .name = "legacy_ports", .apply = apply_legacy_ports },
+    { .name = "isa_dma_slave", .apply = apply_isa_dma_slave },
     { .name = "vgabios", .apply = apply_vgabios },
     { .name = "vga", .apply = apply_vga },
     { .name = "vga_emulation", .apply = apply_vga_emulation },
@@ -617,4 +735,16 @@ void config_to_handoff(struct handoff_config *out) {
     out->pci_high_windows = config.pci_high_windows;
     out->hpet = config.hpet;
     out->save_log = config.save_log;
+    out->pci_irq_count = (uint8_t)config.pci_irq_count;
+    out->legacy_io_specified = config.legacy_io_specified;
+    out->legacy_io_device = config.legacy_io_device;
+    out->legacy_port_count = (uint8_t)config.legacy_port_count;
+    for (size_t i = 0; i < config.legacy_port_count; i++) {
+        out->legacy_ports[i].first = config.legacy_ports[i].first;
+        out->legacy_ports[i].last = config.legacy_ports[i].last;
+    }
+    out->isa_dma_slave_specified = config.isa_dma_slave_specified;
+    out->isa_dma_slave_channel = config.isa_dma_slave_channel;
+    out->isa_dma_slave_port = config.isa_dma_slave_port;
+    memcpy(out->pci_irqs, config.pci_irqs, config.pci_irq_count);
 }

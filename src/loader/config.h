@@ -52,6 +52,19 @@ struct config {
     // NUL-terminated: "self", "auto", or a drive's device path or part of its
     // model; empty when unset, which is "self".
     char boot_drive[CONFIG_BOOT_DRIVE_MAX];
+    // The ISA IRQs PCI interrupts may go to, in order; none: the defaults.
+    size_t pci_irq_count;
+    uint8_t pci_irqs[HANDOFF_MAX_PCI_IRQS];
+    bool legacy_io_specified;
+    struct handoff_pci_address legacy_io_device;
+    size_t legacy_port_count;
+    struct {
+        uint16_t first;
+        uint16_t last;
+    } legacy_ports[HANDOFF_MAX_LEGACY_PORTS];
+    bool isa_dma_slave_specified;
+    uint8_t isa_dma_slave_channel;
+    uint16_t isa_dma_slave_port;
 };
 
 // The configuration in effect, filled in by config_load().
