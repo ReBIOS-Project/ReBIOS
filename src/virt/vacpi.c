@@ -313,6 +313,11 @@ static struct {
     // it has as they are.
     size_t processors_made;
     size_t processors_kept;
+    // Devices in the guest's namespace, including those without a _HID
+    // or _CID. An _EJD can name one that comes later in the DSDT.
+    uacpi_namespace_node **devices;
+    size_t device_count;
+    size_t device_capacity;
     struct uid_device *uid_devices;
     size_t uid_device_count;
     size_t uid_device_capacity;
@@ -365,7 +370,7 @@ static const char *const processor_device_ids[] = {
 // become names.
 static const char *const constant_methods[] = {
     "_HID", "_CID", "_UID", "_ADR", "_SUN", "_CLS", "_HRV", "_SUB", "_DDN",
-    "_STR", "_MLS", "_PXM", "_SEG", "_BBN", "_UPC", "_PLD", "_EJD", "_RMV",
+    "_STR", "_MLS", "_PXM", "_SEG", "_BBN", "_UPC", "_PLD", "_RMV",
     "_PR0", "_PR1", "_PR2", "_PR3", "_PRE", "_AL0", "_AL1", "_AL2", "_AL3",
     "_AL4", "_AL5", "_AL6", "_AL7", "_AL8", "_AL9", "_PSL", "_TZD", "_EDL",
     "_CCA", NULL
@@ -1174,6 +1179,111 @@ static void emit_live(struct aml *a, uacpi_namespace_node *node, const char name
     emit_call_stub(a, name, index, 0);
 }
 
+static bool guest_device(uacpi_namespace_node *node) {
+    for (size_t i = 0; i < vacpi.device_count; i++) {
+        if (vacpi.devices[i] == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The guest has an EC's children one level higher and some host bridges
+// below its own. A relative name can change when its owner alone moves.
+static bool ejd_moved(uacpi_namespace_node *node) {
+    while (node != NULL) {
+        if (is_hidden(node) || merged_of(node) != NULL) {
+            return true;
+        }
+        node = uacpi_namespace_node_parent(node);
+    }
+    return false;
+}
+
+// Windows 2000 stops with 0xA5/0x0B if it cannot resolve an _EJD. Look
+// up the name relative to its owner without evaluating the target.
+static bool ejd_for_guest(uacpi_namespace_node *node, const char *name, struct path *path) {
+    uacpi_namespace_node *scope = uacpi_namespace_node_parent(node);
+    uacpi_namespace_node *target;
+    uacpi_object_type type;
+    uacpi_status status = uacpi_namespace_node_resolve_from_aml_namepath(scope, name, &target);
+    if (status == UACPI_STATUS_OK) {
+        status = uacpi_namespace_node_type(target, &type);
+    }
+    if (status != UACPI_STATUS_OK) {
+        // An internal error does not mean the target is missing.
+        bool keep = status != UACPI_STATUS_NOT_FOUND && status != UACPI_STATUS_INVALID_ARGUMENT;
+        const char *source = acpi_path(node);
+        printf(
+            "Guest DSDT: %s %s (%s): %s (%u)\n", keep ? "keeping" : "leaving out",
+            source, name, uacpi_status_to_string(status), (unsigned int)status
+        );
+        acpi_path_free(source);
+        return keep;
+    }
+
+    const char *reason;
+    if (name[0] == '\0') {
+        reason = "empty device name";
+    } else if (type != UACPI_OBJECT_DEVICE) {
+        reason = "target is not a device";
+    } else if (!guest_device(target)) {
+        reason = "target is not a guest device";
+    } else if (ejd_moved(target) || (name[0] != '\\' && ejd_moved(scope))) {
+        if (guest_path(target, path)) {
+            return true;
+        }
+        reason = "no guest path";
+    } else {
+        return true;
+    }
+    const char *source = acpi_path(node);
+    printf("Guest DSDT: leaving out %s (%s): %s\n", source, name, reason);
+    acpi_path_free(source);
+    return false;
+}
+
+// _EJD is evaluated once, at table load, and names a device by a string
+// (ACPI 6.6, 6.3.2).
+static void emit_ejd(struct aml *a, uacpi_namespace_node *node, size_t args) {
+    if (args != 0) {
+        const char *source = acpi_path(node);
+        printf("Guest DSDT: leaving out %s: method takes arguments\n", source);
+        acpi_path_free(source);
+        return;
+    }
+    uacpi_object *obj = NULL;
+    uacpi_data_view view;
+    struct path path = { 0 };
+    uacpi_status status = uacpi_eval_simple_string(node, NULL, &obj);
+    if (status == UACPI_STATUS_OK) {
+        status = uacpi_object_get_string(obj, &view);
+    }
+    if (status != UACPI_STATUS_OK) {
+        const char *source = acpi_path(node);
+        printf(
+            "Guest DSDT: leaving out %s (no device name): %s (%u)\n",
+            source, uacpi_status_to_string(status), (unsigned int)status
+        );
+        acpi_path_free(source);
+    } else if (ejd_for_guest(node, view.const_text, &path)) {
+        aml_op(a, AML_NAME);
+        emit_seg(a, "_EJD");
+        if (path.count == 0) {
+            aml_string(a, view.const_text, view.length);
+        } else {
+            // Give the guest the absolute name where either end moved.
+            aml_byte(a, AML_STRING_PREFIX);
+            for (size_t i = 0; i < path.count; i++) {
+                aml_byte(a, i == 0 ? '\\' : '.');
+                emit_seg(a, path.segs[i]);
+            }
+            aml_byte(a, 0);
+        }
+    }
+    uacpi_object_unref(obj);
+}
+
 static void emit_method(
     struct aml *a,
     uacpi_namespace_node *node,
@@ -1205,6 +1315,10 @@ static void emit_method(
     uacpi_free_namespace_node_info(info);
     uacpi_namespace_node *scope = uacpi_namespace_node_parent(node);
 
+    if (memcmp(name, "_EJD", 4) == 0) {
+        emit_ejd(a, node, args);
+        return;
+    }
     if (args == 0 && name_in(name, constant_methods)) {
         uacpi_object *obj;
         if (uacpi_eval(node, NULL, NULL, &obj) == UACPI_STATUS_OK && obj != NULL) {
@@ -1259,6 +1373,10 @@ static void emit_name(struct aml *a, uacpi_namespace_node *node, const char name
         return;
     }
     if (emit_replaced(a, node, name)) {
+        return;
+    }
+    if (memcmp(name, "_EJD", 4) == 0) {
+        emit_ejd(a, node, 0);
         return;
     }
     uacpi_object *obj;
@@ -2462,6 +2580,13 @@ static void emit_root(struct aml *a) {
     }
 }
 
+static void device_add(uacpi_namespace_node *node) {
+    vacpi.devices = heap_grow(
+        vacpi.devices, vacpi.device_count, &vacpi.device_capacity, sizeof(*vacpi.devices), 64
+    );
+    vacpi.devices[vacpi.device_count++] = node;
+}
+
 static void uid_device_add(uacpi_namespace_node *node) {
     uacpi_id_string *hid = NULL;
     uacpi_pnp_id_list *cids = NULL;
@@ -2503,8 +2628,8 @@ static void uid_device_add_own(const char *path, const char *hid, uint32_t uid) 
 
 static void uid_collect_children(uacpi_namespace_node *parent);
 
-// The devices with IDs that emit_object() gives the guest, in its order, but
-// for processors, which keep the _UIDs that the MADT gives them.
+// The devices emit_object() gives the guest, in its order. Collect their
+// IDs too, but for processors, which keep the _UIDs that the MADT gives them.
 static void uid_collect(uacpi_namespace_node *node) {
     uacpi_object_type type;
     if (uacpi_namespace_node_is_alias(node)
@@ -2539,12 +2664,14 @@ static void uid_collect(uacpi_namespace_node *node) {
             break;
         }
     }
+    device_add(node);
     if (!uacpi_device_matches_pnp_id(node, processor_device_ids)) {
         uid_device_add(node);
     }
     uid_collect_children(node);
     if (node == vacpi.primary) {
         for (size_t i = 0; i < vacpi.merged_count; i++) {
+            device_add(vacpi.merged[i].node);
             uid_collect_children(vacpi.merged[i].node);
         }
     }
@@ -3982,6 +4109,10 @@ uint8_t *vacpi_dsdt(size_t *length) {
     uid_plan();
     emit_mailbox_device(&a);
     emit_root(&a);
+    kfree(vacpi.devices);
+    vacpi.devices = NULL;
+    vacpi.device_count = 0;
+    vacpi.device_capacity = 0;
     emit_legacy_devices(&a);
     emit_links(&a);
     emit_sleep_and_events(&a);
